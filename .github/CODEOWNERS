@@ -1,0 +1,10 @@
+# Default code owner for every file in TableSide AI.
+# When "Require review from Code Owners" is enabled on GitHub branch protection
+# or a repository ruleset, pull requests targeting `main` cannot merge without
+# approval from at least one person listed here.
+#
+# To allow specific trusted reviewers to merge/approve as well, append their
+# GitHub handles on the same line, e.g.:
+# * @vamshisonnathi @teammate-handle
+
+* @vamshisonnathi
