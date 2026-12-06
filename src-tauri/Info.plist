@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>TableSide AI records your microphone so your side of a call appears in the live transcript. Audio stays on this machine unless you choose a cloud speech engine.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>TableSide AI records the audio your Mac plays so the other side of a call appears in the live transcript. Without this the recording is silent.</string>
+</dict>
+</plist>

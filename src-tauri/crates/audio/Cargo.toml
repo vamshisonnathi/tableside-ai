@@ -1,0 +1,9 @@
+[package]
+name = "tableside-ai-audio"
+version = "0.1.0"
+description = "Two-stream audio capture (microphone + system output) resampled to 16 kHz mono."
+edition = "2021"
+
+[dependencies]
+cpal = "0.18"
+hound = "3.5"

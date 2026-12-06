@@ -1,0 +1,10 @@
+node_modules
+dist
+src-tauri/target
+.DS_Store
+*.log
+*.wav
+.env
+src-tauri/gen/schemas
+build
+audio-probe

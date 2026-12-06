@@ -1,0 +1,59 @@
+[package]
+name = "tableside-ai"
+version = "0.1.0"
+description = "One hotkey. Fix selected text in place. Plus 100% local live meeting copilot."
+authors = ["TableSide AI contributors"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[workspace]
+members = ["crates/audio"]
+
+[lib]
+name = "tableside_ai_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Local Whisper inference through whisper-rs (Metal on macOS). Enabled by default so standard
+# builds work offline out of the box.
+default = ["whisper"]
+whisper = ["dep:whisper-rs"]
+# Parakeet through ONNX Runtime: a few hundred megabytes most users don't need.
+parakeet = []
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-store = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+# Needed for Export: the transcript goes to a file the user picks.
+tauri-plugin-dialog = "2"
+enigo = "0.6"
+tableside-ai-audio = { path = "crates/audio" }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "webpki-roots", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.1"
+tokio = { version = "1", features = ["time", "sync", "rt"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+
+# Local Whisper inference, behind the `whisper` feature. Metal on macOS keeps a 2s window
+# well under real time; elsewhere it runs on the CPU.
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", optional = true, features = ["metal"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+whisper-rs = { version = "0.16", optional = true }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+incremental = false
