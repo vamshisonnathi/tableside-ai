@@ -7,6 +7,8 @@
     "start": "bash ./start.sh",
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "check": "tsc --noEmit && cargo check --manifest-path src-tauri/Cargo.toml --workspace --all-targets",
+    "test": "cargo test --manifest-path src-tauri/Cargo.toml --workspace && npm run build",
     "preview": "vite preview",
     "tauri": "tauri"
   },

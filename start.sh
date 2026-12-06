@@ -57,5 +57,26 @@ if [[ ! -d node_modules ]]; then
   npm install
 fi
 
-echo "Starting TableSide AI..."
-exec npm run tauri dev
+case "${1:-}" in
+  --test)
+    echo "Running TableSide AI tests & build check..."
+    exec npm test
+    ;;
+  --build)
+    echo "Building native TableSide AI bundle..."
+    npm run tauri build
+    if [[ "$OS" == "Darwin" ]] && [[ -d "src-tauri/target/release/bundle/macos/TableSide AI.app" ]]; then
+      echo "Opening TableSide AI.app..."
+      open "src-tauri/target/release/bundle/macos/TableSide AI.app"
+    fi
+    exit 0
+    ;;
+  "")
+    echo "Starting TableSide AI..."
+    exec npm run tauri dev
+    ;;
+  *)
+    echo "Usage: ./start.sh [--build | --test]" >&2
+    exit 2
+    ;;
+esac

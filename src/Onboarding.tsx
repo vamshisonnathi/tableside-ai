@@ -203,17 +203,18 @@ export function Onboarding({
       </div>
 
       <div className="model-card">
-        <strong>3. Pick Your Default AI Mode</strong>
+        <strong>3. Pick Your AI Mode</strong>
         <p className="hint">
-          Run 100% locally (Whisper + local GGUF/Ollama/MLX server) or use a free Groq/Gemini API
-          key. You can switch anytime.
+          <strong>100% Local Offline</strong> (Whisper + Qwen 2.5 3B) is enabled by default for
+          Meetings and <code>Cmd/Ctrl+Shift+G</code>. You can optionally connect a Cloud AI key
+          for heavier <code>Ctrl+Shift+P</code> Cloud Polish.
         </p>
         <div className="actions">
           <button type="button" onClick={enableLocal} disabled={busy}>
-            Use 100% Local Mode → Models
+            Manage Local Models → Models
           </button>
           <button type="button" onClick={finishCloud} disabled={busy} className="ghost">
-            Use Cloud API Key → Text fix
+            Optional: Connect Cloud AI → 1-Click Connect
           </button>
         </div>
       </div>

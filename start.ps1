@@ -1,3 +1,8 @@
+param(
+    [switch]$Build,
+    [switch]$Test
+)
+
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -11,6 +16,18 @@ foreach ($cmd in @("node", "npm", "cargo", "cmake")) {
 if (-not (Test-Path "node_modules")) {
     Write-Host "Installing JavaScript dependencies..."
     npm install
+}
+
+if ($Test) {
+    Write-Host "Running TableSide AI tests & build check..."
+    npm test
+    exit $LASTEXITCODE
+}
+
+if ($Build) {
+    Write-Host "Building native TableSide AI installer..."
+    npm run tauri build
+    exit $LASTEXITCODE
 }
 
 Write-Host "Starting TableSide AI..."

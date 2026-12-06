@@ -284,9 +284,16 @@ export function App() {
         if (event.payload.status === "done") loadAll(false);
       }),
       listen<string>("app://open-tab", (event) => {
-        if (event.payload === "setup") {
-          setShowSettings(true);
-          setSection("advanced");
+        const target = event.payload;
+        setShowSettings(true);
+        if (target === "ai" || target === "context") {
+          setSection(target);
+          return;
+        }
+        setSection("advanced");
+        if (target === "models" || target === "live" || target === "text") {
+          setAdvanced(target);
+        } else {
           setAdvanced("diagnostics");
         }
       }),
@@ -476,20 +483,6 @@ export function App() {
     }
   }
 
-  async function downloadDefaultSpeech() {
-    setBusy(true);
-    setStatus("Downloading offline speech model (~60 MB)…");
-    try {
-      await invoke("model_download", { id: "whisper-base-en" });
-      setStatus("Offline speech is ready!");
-      await loadAll(false);
-    } catch (e) {
-      setStatus(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function testAudioQuick() {
     if (!live) return;
     setBusy(true);
@@ -563,17 +556,6 @@ export function App() {
           >
             {snapshot.running ? "Stop Listening" : "Start Listening"}
           </button>
-
-          {!whisperReady && (
-            <button
-              type="button"
-              className="ghost"
-              disabled={busy}
-              onClick={downloadDefaultSpeech}
-            >
-              Get Speech (60 MB)
-            </button>
-          )}
 
           <button
             type="button"
@@ -978,6 +960,8 @@ export function App() {
                         <code>Cmd/Ctrl+Shift+L</code>) when your call starts. Both your voice (
                         <code>You</code>) and everyone else on the call (<code>Them</code>) will
                         appear here cleanly with timestamps.
+                        {!whisperReady &&
+                          " First run automatically downloads the 60 MB offline Whisper speech model."}
                       </p>
                     </div>
                   )}

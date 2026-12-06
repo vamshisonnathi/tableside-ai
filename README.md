@@ -19,7 +19,7 @@ git clone https://github.com/vamshisonnathi/tableside-ai.git && cd tableside-ai 
 git clone https://github.com/vamshisonnathi/tableside-ai.git; cd tableside-ai; .\start.ps1
 ```
 
-`start.sh` automatically checks/installs missing macOS prerequisites (`node`, `cmake`, `llama.cpp`, `rustup`), installs npm packages, and launches `TableSide AI`. Once open, **Meeting Copilot works 100% offline automatically** (Whisper + local Qwen 2.5 3B).
+`start.sh` automatically checks/installs missing macOS prerequisites (`node`, `cmake`, `llama.cpp`, `rustup`), installs npm packages, and launches `TableSide AI`. For a standalone native `.app` / installer bundle instead of dev mode, run `./start.sh --build` (macOS/Linux) or `.\start.ps1 -Build` (Windows). Once open, **Meeting Copilot works 100% offline automatically** (Whisper + local Qwen 2.5 3B).
 
 <details>
 <summary>Manual prerequisites & release build</summary>
@@ -91,8 +91,8 @@ See [PRIVACY.md](PRIVACY.md) for full details.
 ## Development & Tests
 
 ```bash
-cargo test --manifest-path src-tauri/Cargo.toml --workspace
-npm run build
+npm test                     # runs all Rust workspace tests + TypeScript & Vite build
+npm run check                # typecheck + cargo check across all targets
 # Optional: probe mic + loopback audio levels directly from terminal
 cargo run --manifest-path src-tauri/Cargo.toml -p tableside-ai-audio --bin audio_probe -- ./audio-probe 5
 ```

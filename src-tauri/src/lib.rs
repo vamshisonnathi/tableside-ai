@@ -788,7 +788,10 @@ fn setup_tray(app: &AppHandle) -> Result<(), String> {
                 }
             }
             "open_overlay" => show_overlay_window(app),
-            "open_settings" => show_window(app),
+            "open_settings" => {
+                show_window(app);
+                let _ = app.emit("app://open-tab", "models");
+            }
             "open_setup" => {
                 show_window(app);
                 let _ = app.emit("app://open-tab", "setup");
@@ -1008,6 +1011,7 @@ async fn fix_selection(app: &AppHandle, polish: bool) -> Result<(), String> {
     let provider = providers::get(&target.provider)?;
     if provider.needs_api_key() && target.api_key.is_empty() {
         show_window(app);
+        let _ = app.emit("app://open-tab", "ai");
         return Err(
             "Connect Google Gemini, ChatGPT, Claude, or Groq in Settings to use Cloud Polish (Ctrl+Shift+P) — or press Cmd+Shift+G / Ctrl+Shift+G for 100% Local fix."
                 .to_string(),
@@ -1024,6 +1028,7 @@ async fn fix_selection(app: &AppHandle, polish: bool) -> Result<(), String> {
         .map_err(|e| format!("Couldn't write to the clipboard: {e}"))?;
     if let Err(err) = keys::copy(app).await {
         restore_clipboard(app, previous);
+        let _ = app.emit("app://open-tab", "setup");
         return Err(err);
     }
 
@@ -1044,6 +1049,7 @@ async fn fix_selection(app: &AppHandle, polish: bool) -> Result<(), String> {
     };
 
     let Some(selected) = selected else {
+        let _ = app.emit("app://open-tab", "setup");
         return finish(
             "Nothing got copied. Highlight editable text first (or check macOS Accessibility access)."
                 .to_string(),
