@@ -70,6 +70,7 @@ interface LaneBuffer {
   samples: number;
   lastVoiceAt: number;
   speaking: boolean;
+  peeked: boolean;
   tracker: SpeakerTracker;
 }
 
@@ -178,6 +179,7 @@ export class BrowserSpeechSession {
       samples: 0,
       lastVoiceAt: 0,
       speaking: false,
+      peeked: false,
       tracker: new SpeakerTracker(lane),
     };
 
@@ -185,6 +187,7 @@ export class BrowserSpeechSession {
       if (state.samples < MIN_SAMPLES) {
         state.chunks = [];
         state.samples = 0;
+        state.peeked = false;
         if (state.speaking) {
           state.speaking = false;
           this.cb.onInterim(lane, lane, "");
@@ -197,10 +200,12 @@ export class BrowserSpeechSession {
         state.chunks = [tail];
         state.samples = tail.length;
         state.speaking = true;
+        state.peeked = false;
       } else {
         state.chunks = [];
         state.samples = 0;
         state.speaking = false;
+        state.peeked = false;
       }
 
       const speaker = state.tracker.identify(merged);
@@ -228,7 +233,8 @@ export class BrowserSpeechSession {
         state.chunks.push(down);
         state.samples += down.length;
 
-        if (state.samples >= 12_800) {
+        if (!state.peeked && state.samples >= 16_000) {
+          state.peeked = true;
           const preview = mergeChunks(state.chunks, state.samples);
           const guess = state.tracker.peekLabel(preview);
           this.cb.onInterim(lane, guess, "speaking…");
