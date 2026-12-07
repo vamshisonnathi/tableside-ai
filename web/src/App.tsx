@@ -13,6 +13,7 @@ import {
   ASK_SYSTEM,
   buildSystemPrompt,
   cleanReply,
+  composeMeetingContext,
   DEFAULT_FIX_PROMPT,
   DEFAULT_POLISH_PROMPT,
   exportMarkdown,
@@ -27,7 +28,7 @@ import {
 } from "./prompts";
 import { BrowserSpeechSession, type WhisperModelId } from "./stt";
 
-type WorkspaceTab = "live" | "fix" | "settings";
+type WorkspaceTab = "live" | "prep" | "fix" | "settings";
 type AutoMode = "off" | "answer" | "questions" | "both";
 
 interface WebSettings {
@@ -37,6 +38,9 @@ interface WebSettings {
   localModel: string;
   whisperModel: WhisperModelId;
   apiKey: string;
+  callGoal: string;
+  theirExpectations: string;
+  referenceDocs: string;
   meetingContext: string;
   fixPrompt: string;
   polishPrompt: string;
@@ -53,6 +57,9 @@ const DEFAULT_SETTINGS: WebSettings = {
   localModel: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
   whisperModel: "onnx-community/whisper-base.en",
   apiKey: "",
+  callGoal: "",
+  theirExpectations: "",
+  referenceDocs: "",
   meetingContext: "",
   fixPrompt: DEFAULT_FIX_PROMPT,
   polishPrompt: DEFAULT_POLISH_PROMPT,
@@ -62,7 +69,11 @@ function loadSettings(): WebSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    const parsed = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } as WebSettings;
+    if (!parsed.referenceDocs && parsed.meetingContext) {
+      parsed.referenceDocs = parsed.meetingContext;
+    }
+    return parsed;
   } catch {
     return DEFAULT_SETTINGS;
   }
@@ -171,7 +182,16 @@ export function App() {
           ? PRECOMPUTE_BOTH_SYSTEM
           : PRECOMPUTE_ANSWER_SYSTEM;
 
-    const system = buildSystemPrompt(basePrompt, settingsRef.current.meetingContext);
+    const mergedContext = composeMeetingContext(
+      settingsRef.current,
+      settingsRef.current.meetingContext,
+    );
+    const recentFocus = currentLines
+      .slice(-3)
+      .map((l) => l.text)
+      .join(" ");
+    const pinnedContext = retrieveContext(mergedContext, recentFocus, 1500);
+    const system = buildSystemPrompt(basePrompt, pinnedContext);
     const transcriptText = formatTranscript(currentLines);
     const cfg = resolveProviderConfig(settingsRef.current.meetingProvider);
 
@@ -226,17 +246,42 @@ export function App() {
   async function warmLocalAi() {
     setBusy(true);
     try {
-      await preloadLocalModel(settings.localModel, (msg, pct) => {
+      const backend = await preloadLocalModel(settings.localModel, (msg, pct) => {
         setStatus(msg);
         if (typeof pct === "number") setDlPercent(pct < 100 ? pct : null);
       });
       setDlPercent(null);
-      setStatus(`Offline ${settings.localModel} loaded and ready in WebGPU.`);
+      setStatus(
+        backend === "webgpu"
+          ? `Offline ${settings.localModel} loaded and ready in WebGPU.`
+          : "Offline CPU WASM model loaded and ready (WebGPU not needed).",
+      );
     } catch (err) {
       setDlPercent(null);
       setStatus(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function importPrepDocument(file: File | undefined) {
+    if (!file) return;
+    try {
+      const text = (await file.text()).trim();
+      if (!text) {
+        setStatus(`${file.name} was empty.`);
+        return;
+      }
+      const clipped = text.slice(0, 20_000);
+      const section = `--- ${file.name} ---\n${clipped}`;
+      patchSettings({
+        referenceDocs: settings.referenceDocs.trim()
+          ? `${settings.referenceDocs.trim()}\n\n${section}`
+          : section,
+      });
+      setStatus(`Added ${file.name} (${clipped.length} chars) to Call Prep.`);
+    } catch (err) {
+      setStatus(`Couldn't read ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -308,7 +353,16 @@ export function App() {
         : action === "recap"
           ? RECAP_SYSTEM
           : ACTION_ANSWER_SYSTEM;
-    const system = buildSystemPrompt(base, settings.meetingContext);
+    const mergedContext = composeMeetingContext(settings, settings.meetingContext);
+    const recentFocus = lines
+      .slice(-4)
+      .map((l) => l.text)
+      .join(" ");
+    const focusedContext =
+      action === "recap"
+        ? mergedContext
+        : retrieveContext(mergedContext, recentFocus, 1500);
+    const system = buildSystemPrompt(base, focusedContext);
     const transcriptText = formatTranscript(lines, action === "recap" ? 60 : 30);
     const label =
       action === "questions"
@@ -349,7 +403,8 @@ export function App() {
     setBusy(true);
     setAnswer("Thinking…");
 
-    const contextSnippet = retrieveContext(settings.meetingContext, q);
+    const mergedContext = composeMeetingContext(settings, settings.meetingContext);
+    const contextSnippet = retrieveContext(mergedContext, q);
     const system = buildSystemPrompt(ASK_SYSTEM, contextSnippet);
     const transcriptText = formatTranscript(lines);
 
@@ -435,6 +490,11 @@ export function App() {
   const activeMeetingMeta = PROVIDERS.find((p) => p.id === settings.meetingProvider);
   const cloudMeta = PROVIDERS.find((p) => p.id === settings.cloudProvider);
   const cloudConnected = Boolean(settings.apiKey.trim());
+  const hasCallPrep = Boolean(
+    settings.callGoal.trim() || settings.theirExpectations.trim() || settings.referenceDocs.trim(),
+  );
+  const localBackendLabel =
+    webGpuOk === null ? "Offline Local" : webGpuOk ? "Offline WebGPU ✓" : "Offline CPU (WASM) ✓";
 
   return (
     <div className="workspace">
@@ -452,6 +512,13 @@ export function App() {
             onClick={() => setTab("live")}
           >
             Live Copilot
+          </button>
+          <button
+            type="button"
+            className={tab === "prep" ? "tab on" : "tab"}
+            onClick={() => setTab("prep")}
+          >
+            Call Prep{hasCallPrep ? " ✓" : ""}
           </button>
           <button
             type="button"
@@ -499,7 +566,7 @@ export function App() {
             onClick={() => setTab("settings")}
           >
             {settings.meetingProvider === "local"
-              ? "Offline WebGPU"
+              ? localBackendLabel
               : `${activeMeetingMeta?.label ?? "Cloud"} ✓`}
           </button>
         </div>
@@ -733,6 +800,90 @@ export function App() {
         </main>
       )}
 
+      {tab === "prep" && (
+        <div className="page-scroll">
+          <div className="page-container">
+            <div className="card-box">
+              <div className="pane-bar">
+                <div>
+                  <strong>Pre-Call Briefing (Shapes Live Questions &amp; Answers)</strong>
+                  <p className="hint">
+                    Fill this before your call starts. Every question, answer, and recap during the
+                    call will reference your goal, their expectations, and your documents.
+                  </p>
+                </div>
+                {hasCallPrep && (
+                  <button
+                    type="button"
+                    className="ghost small"
+                    onClick={() =>
+                      patchSettings({
+                        callGoal: "",
+                        theirExpectations: "",
+                        referenceDocs: "",
+                        meetingContext: "",
+                      })
+                    }
+                  >
+                    Clear Prep
+                  </button>
+                )}
+              </div>
+
+              <label>
+                1. Call Topic &amp; Your Goal
+                <textarea
+                  rows={3}
+                  value={settings.callGoal}
+                  onChange={(e) => patchSettings({ callGoal: e.target.value })}
+                  placeholder="Example: Senior Systems Engineer architecture interview, or Client demo to close Q2 rollout…"
+                />
+              </label>
+
+              <label>
+                2. Who They Are &amp; Their Expectations
+                <textarea
+                  rows={4}
+                  value={settings.theirExpectations}
+                  onChange={(e) => patchSettings({ theirExpectations: e.target.value })}
+                  placeholder="Example: VP Engineering & Principal Architect; looking for low-latency audio proof, security guarantees, and cost trade-offs…"
+                />
+              </label>
+
+              <label>
+                <div className="pane-bar">
+                  <span>3. Background Notes &amp; Discussion Documents</span>
+                  <label className="ghost small" style={{ cursor: "pointer", padding: "3px 9px", border: "1px solid var(--line)", borderRadius: "6px" }}>
+                    Upload .txt / .md / .csv / .json
+                    <input
+                      type="file"
+                      accept=".txt,.md,.markdown,.csv,.json,.log"
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        void importPrepDocument(e.target.files?.[0]);
+                        e.target.value = "";
+                      }}
+                    />
+                  </label>
+                </div>
+                <textarea
+                  rows={8}
+                  value={settings.referenceDocs}
+                  onChange={(e) => patchSettings({ referenceDocs: e.target.value })}
+                  placeholder="Paste your résumé, design doc, PRD, pricing sheet, or meeting agenda — or upload a text/markdown file above…"
+                />
+              </label>
+
+              <div className="actions">
+                <button type="button" onClick={() => setTab("live")}>
+                  Save &amp; Go to Live Copilot →
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {tab === "fix" && (
         <div className="page-scroll">
           <div className="page-container">
@@ -816,15 +967,15 @@ export function App() {
         <div className="page-scroll">
           <div className="page-container">
             <div className="card-box">
-              <strong>1. AI Engine (Offline WebGPU by Default)</strong>
+              <strong>1. AI Engine (100% Offline by Default)</strong>
               <p className="hint">
-                WebGPU status:{" "}
+                Browser engine:{" "}
                 <strong>
                   {webGpuOk === null
-                    ? "Checking…"
+                    ? "Checking WebGPU…"
                     : webGpuOk
-                      ? "Supported (runs Qwen 2.5 locally in Chrome/Edge)"
-                      : "Unavailable here — connect Gemini / Groq / OpenAI below"}
+                      ? "WebGPU supported (fast local GPU inference)"
+                      : "WebGPU unavailable here — automatically uses Offline CPU (WASM), or connect Cloud AI below for faster replies"}
                 </strong>
               </p>
 
@@ -834,6 +985,12 @@ export function App() {
                     p.id === "local"
                       ? settings.meetingProvider === "local"
                       : settings.cloudProvider === p.id && cloudConnected;
+                  const activeText =
+                    p.id === "local"
+                      ? webGpuOk === false
+                        ? "Active ✓ (CPU WASM)"
+                        : "Active ✓ (WebGPU)"
+                      : "Active ✓";
                   return (
                     <button
                       key={p.id}
@@ -842,7 +999,11 @@ export function App() {
                       onClick={() => {
                         if (p.id === "local") {
                           patchSettings({ meetingProvider: "local", fixProvider: "local" });
-                          setStatus("Switched to 100% Offline Browser WebGPU mode.");
+                          setStatus(
+                            webGpuOk === false
+                              ? "Switched to 100% Offline CPU (WASM) mode."
+                              : "Switched to 100% Offline Browser WebGPU mode.",
+                          );
                         } else {
                           patchSettings({ cloudProvider: p.id });
                           if (!settings.apiKey.trim()) {
@@ -857,7 +1018,7 @@ export function App() {
                       <div className="provider-card-top">
                         <strong>{p.label}</strong>
                         <span className={isOn ? "badge ok" : "badge"}>
-                          {isOn ? "Active ✓" : p.needsKey ? "Connect" : "Select"}
+                          {isOn ? activeText : p.needsKey ? "Connect" : "Select"}
                         </span>
                       </div>
                       <span className="hint">{p.subtitle}</span>
@@ -897,10 +1058,12 @@ export function App() {
                 </label>
               </div>
 
-              {webGpuOk && settings.meetingProvider === "local" && (
+              {settings.meetingProvider === "local" && (
                 <div className="actions">
                   <button type="button" className="ghost" disabled={busy} onClick={() => void warmLocalAi()}>
-                    Preload Offline Qwen Model Now
+                    {webGpuOk === false
+                      ? "Preload Offline CPU Model Now (~350 MB)"
+                      : "Preload Offline WebGPU Model Now"}
                   </button>
                 </div>
               )}
@@ -933,7 +1096,7 @@ export function App() {
                     className={settings.meetingProvider === "local" ? "" : "ghost"}
                     onClick={() => patchSettings({ meetingProvider: "local" })}
                   >
-                    Meeting Copilot: Offline WebGPU
+                    Meeting Copilot: {localBackendLabel}
                   </button>
                   <button
                     type="button"
@@ -947,17 +1110,16 @@ export function App() {
             </div>
 
             <div className="card-box">
-              <strong>2. Meeting Context</strong>
+              <strong>2. Pre-Call Briefing</strong>
               <p className="hint">
-                Paste your résumé, job description, product notes, or agenda. Stays strictly inside
-                your browser.
+                Configure your call goal, their expectations, and reference docs directly in the{" "}
+                <strong>Call Prep</strong> tab.
               </p>
-              <textarea
-                rows={6}
-                value={settings.meetingContext}
-                onChange={(e) => patchSettings({ meetingContext: e.target.value })}
-                placeholder="Role expectations, pricing details, key talking points…"
-              />
+              <div className="actions">
+                <button type="button" className="ghost" onClick={() => setTab("prep")}>
+                  Open Call Prep →
+                </button>
+              </div>
             </div>
 
             <div className="card-box">

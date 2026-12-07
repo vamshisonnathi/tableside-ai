@@ -14,11 +14,11 @@ export interface ProviderMeta {
 export const PROVIDERS: ProviderMeta[] = [
   {
     id: "local",
-    label: "100% Offline (Browser WebGPU)",
+    label: "100% Offline (Local Browser AI)",
     defaultModel: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
     needsKey: false,
     keyUrl: "",
-    subtitle: "Downloads once from Hugging Face — zero servers, zero logins",
+    subtitle: "Uses WebGPU if enabled, or CPU WASM automatically — zero servers, zero logins",
   },
   {
     id: "gemini",
@@ -55,9 +55,22 @@ export const PROVIDERS: ProviderMeta[] = [
 ];
 
 export const LOCAL_WEB_MODELS = [
-  { id: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC", label: "Qwen 2.5 1.5B (Fast, ~1.2 GB VRAM)" },
-  { id: "Qwen2.5-3B-Instruct-q4f16_1-MLC", label: "Qwen 2.5 3B (Sharper, ~2.1 GB VRAM)" },
-  { id: "Qwen2.5-0.5B-Instruct-q4f16_1-MLC", label: "Qwen 2.5 0.5B (Ultra-light, ~945 MB)" },
+  {
+    id: "Llama-3.2-1B-Instruct-q4f16_1-MLC",
+    label: "Llama 3.2 1B (Lightest WebGPU, 879 MB VRAM)",
+  },
+  {
+    id: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
+    label: "Qwen 2.5 1.5B (Balanced WebGPU, 1.6 GB VRAM)",
+  },
+  {
+    id: "Qwen2.5-3B-Instruct-q4f16_1-MLC",
+    label: "Qwen 2.5 3B (Sharper WebGPU, 2.5 GB VRAM)",
+  },
+  {
+    id: "Qwen2.5-0.5B-Instruct-q4f16_1-MLC",
+    label: "Qwen 2.5 0.5B (Ultra-light WebGPU, 945 MB VRAM)",
+  },
 ];
 
 export async function detectWebGpu(): Promise<boolean> {
@@ -89,6 +102,90 @@ let cachedEngine: MLCEngineInterface | null = null;
 let cachedModelId = "";
 let loadingPromise: Promise<{ engine: MLCEngineInterface; modelId: string }> | null = null;
 
+let wasmWorker: Worker | null = null;
+let nextWasmJobId = 1;
+let wasmQueue: Promise<unknown> = Promise.resolve();
+
+function getWasmWorker(): Worker {
+  if (!wasmWorker) {
+    wasmWorker = new Worker(new URL("./llmWorker.ts", import.meta.url), { type: "module" });
+  }
+  return wasmWorker;
+}
+
+function runWasmInit(onStatus?: (text: string, percent?: number) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const worker = getWasmWorker();
+    const handler = (ev: MessageEvent) => {
+      const msg = ev.data as { type: string; message?: string; percent?: number };
+      if (msg.type === "status" && msg.message) {
+        onStatus?.(msg.message);
+      } else if (msg.type === "progress" && typeof msg.percent === "number") {
+        onStatus?.(`Downloading offline CPU model… ${msg.percent}%`, msg.percent);
+      } else if (msg.type === "ready") {
+        worker.removeEventListener("message", handler);
+        onStatus?.("Offline CPU model ready.", 100);
+        resolve();
+      } else if (msg.type === "error") {
+        worker.removeEventListener("message", handler);
+        reject(new Error(msg.message ?? "Failed to initialize offline CPU model."));
+      }
+    };
+    worker.addEventListener("message", handler);
+    worker.postMessage({ type: "init" });
+  });
+}
+
+function runWasmGenerate(opts: CompleteOptions): Promise<string> {
+  const exec = () =>
+    new Promise<string>((resolve, reject) => {
+      const worker = getWasmWorker();
+      const jobId = nextWasmJobId++;
+      const handler = (ev: MessageEvent) => {
+        const msg = ev.data as {
+          type: string;
+          id?: number;
+          message?: string;
+          percent?: number;
+          delta?: string;
+          full?: string;
+          text?: string;
+        };
+        if (msg.type === "status" && msg.message) {
+          opts.onLoadStatus?.(msg.message);
+          return;
+        }
+        if (msg.type === "progress" && typeof msg.percent === "number") {
+          opts.onLoadStatus?.(`Downloading offline CPU model… ${msg.percent}%`, msg.percent);
+          return;
+        }
+        if (msg.id !== jobId) return;
+
+        if (msg.type === "delta" && msg.delta !== undefined && msg.full !== undefined) {
+          opts.onToken?.(msg.delta, msg.full);
+        } else if (msg.type === "result") {
+          worker.removeEventListener("message", handler);
+          resolve((msg.text ?? "").trim());
+        } else if (msg.type === "error") {
+          worker.removeEventListener("message", handler);
+          reject(new Error(msg.message ?? "Offline CPU generation failed."));
+        }
+      };
+      worker.addEventListener("message", handler);
+      worker.postMessage({
+        type: "generate",
+        id: jobId,
+        system: opts.system,
+        user: opts.user,
+        maxTokens: opts.maxTokens,
+      });
+    });
+
+  const next = wasmQueue.then(exec, exec);
+  wasmQueue = next.catch(() => {});
+  return next;
+}
+
 function isEngineLoaded(engine: MLCEngineInterface, modelId: string): boolean {
   const internal = engine as unknown as {
     loadedModelIdToPipeline?: Map<string, unknown>;
@@ -102,8 +199,13 @@ function isEngineLoaded(engine: MLCEngineInterface, modelId: string): boolean {
 export async function preloadLocalModel(
   requestedModelId: string,
   onStatus?: (text: string, percent?: number) => void,
-): Promise<void> {
+): Promise<"webgpu" | "wasm"> {
+  if (!(await detectWebGpu())) {
+    await runWasmInit(onStatus);
+    return "wasm";
+  }
   await ensureLocalEngine(requestedModelId, onStatus);
+  return "webgpu";
 }
 
 async function ensureLocalEngine(
@@ -123,12 +225,6 @@ async function ensureLocalEngine(
     }
   }
 
-  if (!(await detectWebGpu())) {
-    throw new Error(
-      "WebGPU isn't enabled in this browser. Use Chrome/Edge 113+ with hardware acceleration, or connect Gemini / Groq in Settings.",
-    );
-  }
-
   loadingPromise = (async () => {
     onStatus?.(`Loading ${targetModel} into WebGPU…`, 0);
     const webllm = await import("@mlc-ai/web-llm");
@@ -139,7 +235,7 @@ async function ensureLocalEngine(
     });
     await engine.reload(targetModel);
     if (!isEngineLoaded(engine, targetModel)) {
-      throw new Error("WebGPU failed to finish loading the model. Try Qwen 2.5 0.5B in Settings or connect Cloud AI.");
+      throw new Error("WebGPU failed to finish loading the model.");
     }
     cachedEngine = engine;
     cachedModelId = targetModel;
@@ -173,8 +269,13 @@ async function runLocalCompletion(
   requestedModel: string,
   retryOnUnloaded: boolean,
 ): Promise<string> {
-  const { engine, modelId } = await ensureLocalEngine(requestedModel, opts.onLoadStatus);
+  if (!(await detectWebGpu())) {
+    opts.onLoadStatus?.("WebGPU unavailable — switching to offline CPU WASM model…");
+    return runWasmGenerate(opts);
+  }
+
   try {
+    const { engine, modelId } = await ensureLocalEngine(requestedModel, opts.onLoadStatus);
     if (opts.onToken) {
       const stream = await engine.chat.completions.create({
         model: modelId,
@@ -219,6 +320,17 @@ async function runLocalCompletion(
       cachedModelId = "";
       opts.onLoadStatus?.("Reloading WebGPU model…", 0);
       return runLocalCompletion(opts, requestedModel, false);
+    }
+
+    // Fall back to CPU WASM whenever WebGPU fails to initialize or lacks shader support.
+    if (
+      msg.includes("WebGPU") ||
+      msg.includes("ShaderF16") ||
+      msg.includes("Adapter") ||
+      msg.includes("Device was lost")
+    ) {
+      opts.onLoadStatus?.("WebGPU unavailable — falling back to offline CPU WASM model…");
+      return runWasmGenerate(opts);
     }
     throw err;
   }

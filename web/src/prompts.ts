@@ -38,6 +38,29 @@ export interface QaPair {
   answer: string;
 }
 
+export interface CallPrep {
+  callGoal: string;
+  theirExpectations: string;
+  referenceDocs: string;
+}
+
+export function composeMeetingContext(prep: CallPrep, legacyContext = ""): string {
+  const parts: string[] = [];
+  if (prep.callGoal.trim()) {
+    parts.push(`Call Topic & Goal:\n${prep.callGoal.trim()}`);
+  }
+  if (prep.theirExpectations.trim()) {
+    parts.push(`Who They Are & Their Expectations:\n${prep.theirExpectations.trim()}`);
+  }
+  if (prep.referenceDocs.trim()) {
+    parts.push(`Reference Docs & Background:\n${prep.referenceDocs.trim()}`);
+  }
+  if (parts.length === 0 && legacyContext.trim()) {
+    return legacyContext.trim();
+  }
+  return parts.join("\n\n");
+}
+
 const MAX_PINNED_CONTEXT_CHARS = 1_500;
 
 export function buildSystemPrompt(base: string, meetingContext: string): string {
