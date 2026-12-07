@@ -19,7 +19,7 @@ git clone https://github.com/vamshisonnathi/tableside-ai.git && cd tableside-ai 
 git clone https://github.com/vamshisonnathi/tableside-ai.git; cd tableside-ai; .\start.ps1
 ```
 
-`start.sh` automatically checks/installs missing macOS prerequisites (`node`, `cmake`, `llama.cpp`, `rustup`), installs npm packages, and launches `TableSide AI`. For a standalone native `.app` / installer bundle instead of dev mode, run `./start.sh --build` (macOS/Linux) or `.\start.ps1 -Build` (Windows). Once open, **Meeting Copilot works 100% offline automatically** (Whisper + local Qwen 2.5 3B).
+`start.sh` (macOS) and `start.ps1` (Windows `winget`) automatically check/install missing prerequisites (`node`, `cmake`, `rustup`, plus `llama.cpp` on macOS or VS C++ Build Tools on Windows), run `npm install`, and launch `TableSide AI`. For a standalone native `.app` / installer bundle instead of dev mode, run `./start.sh --build` (macOS/Linux) or `.\start.ps1 -Build` (Windows). Once open, **Meeting Copilot works 100% offline automatically** (Whisper + local Qwen 2.5 3B).
 
 <details>
 <summary>Manual prerequisites & release build</summary>

@@ -52,7 +52,7 @@ else
   done
 fi
 
-if [[ ! -d node_modules ]]; then
+if [[ ! -x node_modules/.bin/tauri ]]; then
   echo "Installing JavaScript dependencies..."
   npm install
 fi
