@@ -1,6 +1,10 @@
 import { env, pipeline } from "@huggingface/transformers";
 
 env.allowLocalModels = false;
+if (env.backends?.onnx?.wasm) {
+  const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 4;
+  env.backends.onnx.wasm.numThreads = Math.min(4, Math.max(2, Math.floor(cores / 2)));
+}
 
 type AsrPipeline = (
   audio: Float32Array,

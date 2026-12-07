@@ -103,6 +103,7 @@ let cachedModelId = "";
 let loadingPromise: Promise<{ engine: MLCEngineInterface; modelId: string }> | null = null;
 
 let wasmWorker: Worker | null = null;
+let wasmAnnounced = false;
 let nextWasmJobId = 1;
 let wasmQueue: Promise<unknown> = Promise.resolve();
 
@@ -270,7 +271,10 @@ async function runLocalCompletion(
   retryOnUnloaded: boolean,
 ): Promise<string> {
   if (!(await detectWebGpu())) {
-    opts.onLoadStatus?.("WebGPU unavailable — switching to offline CPU WASM model…");
+    if (!wasmAnnounced) {
+      wasmAnnounced = true;
+      opts.onLoadStatus?.("Running offline CPU WASM mode (connect Gemini/Groq for instant speed)...");
+    }
     return runWasmGenerate(opts);
   }
 

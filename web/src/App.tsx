@@ -18,6 +18,7 @@ import {
   DEFAULT_POLISH_PROMPT,
   exportMarkdown,
   formatTranscript,
+  parseImportedTranscript,
   PRECOMPUTE_ANSWER_SYSTEM,
   PRECOMPUTE_BOTH_SYSTEM,
   PRECOMPUTE_QUESTIONS_SYSTEM,
@@ -478,6 +479,25 @@ export function App() {
     URL.revokeObjectURL(url);
   }
 
+  async function importTranscriptFile(file: File | undefined) {
+    if (!file) return;
+    try {
+      const raw = await file.text();
+      const imported = parseImportedTranscript(raw);
+      if (imported.length === 0) {
+        setStatus(`Couldn't find transcript turns inside ${file.name}.`);
+        return;
+      }
+      speakerRenamesRef.current = {};
+      setLines(imported);
+      setAsks([]);
+      setAnswer(null);
+      setStatus(`Imported ${imported.length} lines from ${file.name}. Click Suggest Answer, Questions, or Ask below.`);
+    } catch (err) {
+      setStatus(`Couldn't import ${file.name}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
   async function copyText(val: string) {
     try {
       await navigator.clipboard.writeText(val);
@@ -588,6 +608,18 @@ export function App() {
                 <span className="hint">Auto-separates voices · click any name to rename</span>
               </div>
               <div className="chip-row">
+                <label className="ghost small" style={{ cursor: "pointer", padding: "3px 9px", border: "1px solid var(--line)", borderRadius: "6px" }}>
+                  Import .md
+                  <input
+                    type="file"
+                    accept=".md,.markdown,.txt,.log"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      void importTranscriptFile(e.target.files?.[0]);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
                 <button type="button" className="ghost small" onClick={downloadMarkdown}>
                   Export .md
                 </button>

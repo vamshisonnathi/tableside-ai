@@ -1,6 +1,10 @@
 import { env, pipeline, TextStreamer, type TextGenerationPipeline } from "@huggingface/transformers";
 
 env.allowLocalModels = false;
+if (env.backends?.onnx?.wasm) {
+  const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 4;
+  env.backends.onnx.wasm.numThreads = Math.min(4, Math.max(2, Math.floor(cores / 2)));
+}
 
 const WASM_MODEL_ID = "onnx-community/Qwen2.5-0.5B-Instruct";
 
@@ -87,7 +91,7 @@ ctx.onmessage = async (event: MessageEvent) => {
       ];
 
       const output = await pipe(messages, {
-        max_new_tokens: Math.min(data.maxTokens ?? 256, 320),
+        max_new_tokens: Math.min(data.maxTokens ?? 120, 120),
         do_sample: false,
         streamer,
       });

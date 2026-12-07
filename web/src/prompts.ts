@@ -145,3 +145,43 @@ export function exportMarkdown(lines: TranscriptLine[], asks: QaPair[]): string 
   const qa = asks.map((pair) => `### ${pair.question}\n\n${pair.answer}`).join("\n\n");
   return `# TableSide AI Meeting Notes\n\n## Transcript\n\n${body || "_No transcript recorded._"}\n${qa ? `\n## Copilot Q&A\n\n${qa}\n` : ""}`;
 }
+
+export function parseImportedTranscript(raw: string): TranscriptLine[] {
+  const lines = raw.split(/\r?\n/);
+  const parsed: TranscriptLine[] = [];
+  let fallbackMs = 0;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed === "## Copilot Q&A") break;
+
+    // Match exported TableSide AI markdown: "- [01:23] **Speaker:** text"
+    const mdMatch = trimmed.match(/^-\s*\[(\d{2}):(\d{2})\]\s*\*\*([^*:]+):?\*\*\s*(.+)$/);
+    if (mdMatch) {
+      const mins = Number(mdMatch[1]);
+      const secs = Number(mdMatch[2]);
+      const speaker = mdMatch[3].trim();
+      const text = mdMatch[4].trim();
+      const lane = speaker.toLowerCase().startsWith("them") ? "Them" : "You";
+      parsed.push({ tMs: (mins * 60 + secs) * 1000, speaker, lane, text });
+      continue;
+    }
+
+    // Match plain "Speaker: text" lines
+    const plainMatch = trimmed.match(/^([A-Za-z][A-Za-z0-9 _.-]{0,24}):\s+(.+)$/);
+    if (plainMatch) {
+      const speaker = plainMatch[1].trim();
+      const text = plainMatch[2].trim();
+      const lane = speaker.toLowerCase().startsWith("them") ? "Them" : "You";
+      parsed.push({ tMs: fallbackMs, speaker, lane, text });
+      fallbackMs += 5000;
+      continue;
+    }
+
+    parsed.push({ tMs: fallbackMs, speaker: "Notes", lane: "Them", text: trimmed });
+    fallbackMs += 5000;
+  }
+
+  return parsed;
+}
