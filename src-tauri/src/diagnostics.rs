@@ -219,6 +219,7 @@ fn read_tail_lines(path: &PathBuf, max_lines: usize) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "macos")]
     use super::*;
 
     #[test]

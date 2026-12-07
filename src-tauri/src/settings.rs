@@ -298,6 +298,7 @@ pub fn validate_local_endpoint(raw: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
 fn store_file_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|dir| dir.join(STORE_FILE))
 }
