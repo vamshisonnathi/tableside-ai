@@ -2,8 +2,9 @@ import { env, pipeline, TextStreamer, type TextGenerationPipeline } from "@huggi
 
 env.allowLocalModels = false;
 if (env.backends?.onnx?.wasm) {
+  const isolated = typeof self !== "undefined" && Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated);
   const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 4;
-  env.backends.onnx.wasm.numThreads = Math.min(4, Math.max(2, Math.floor(cores / 2)));
+  env.backends.onnx.wasm.numThreads = isolated ? Math.min(4, Math.max(2, cores - 1)) : 1;
 }
 
 const WASM_MODEL_ID = "onnx-community/Qwen2.5-0.5B-Instruct";
