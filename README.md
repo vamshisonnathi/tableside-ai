@@ -1,13 +1,37 @@
 # TableSide AI
 
-**Private, 100% local-first desktop AI Meeting Copilot & Global Text Fix built with Tauri, Rust, Whisper, and `llama.cpp`:**
+**Private, 100% local-first AI Meeting Copilot & Text Fix — available as a zero-install Browser Edition (`web/`) and a Native Desktop App (`src-tauri/`):**
 
-1. **Live Meeting Copilot (`Cmd/Ctrl+Shift+L`)** — Captures your mic (`You`) and macOS/system call audio (`Them`) on separate streams, transcribes locally in real time with **Whisper (`whisper.cpp`) + adaptive VAD + sub-second streaming captions**, separates multiple speakers on a single microphone (`You`, `Speaker 2`, `Speaker 3`, …) with click-to-rename tags, and generates **Suggested Answers**, **Questions to Ask Them**, **Recap & Actions**, and **Ask** answers **100% locally offline** via Metal-accelerated `llama-server` (`Qwen 2.5 3B`, **no Ollama required**).
-2. **Local Text Fix (`Cmd+Shift+G` / `Ctrl+Shift+G`) + Optional Cloud Polish (`Ctrl+Shift+P`)** — Highlight editable text in any app: press **`Cmd+Shift+G` / `Ctrl+Shift+G`** to fix spelling & grammar **100% offline** with Qwen 2.5 3B (no login or API key needed), or press **`Ctrl+Shift+P`** whenever you want deeper clarity/tone rewriting via optional Cloud AI (Google Gemini, ChatGPT, Claude, or Groq).
+| Edition | Who it's for | Requirements | How to start |
+| :--- | :--- | :--- | :--- |
+| **Option A: Browser Edition** | Everyone — instant try, zero trust/admin prompts | Chrome / Edge (`WebGPU` or Cloud key) | Open [Live Web App](https://vamshisonnathi.github.io/tableside-ai/) or run `npm install && npm start` (Node.js only — **no Visual Studio, CMake, or Rust**) |
+| **Option B1: Desktop Installer** | Non-developers wanting OS-wide `Cmd/Ctrl+Shift+G` | None | Download `.exe`/`.msi` (Windows) or `.dmg` (macOS) from [Releases](https://github.com/vamshisonnathi/tableside-ai/releases) |
+| **Option B2: Desktop Source** | Contributors modifying Rust / CoreAudio | Rust, CMake, VS Build Tools (Win) / Xcode CLT (Mac) | `./start.sh` (macOS/Linux) or `.\start.ps1` (Windows) |
 
 ---
 
-## Quick Start (One Command)
+## Option A: Browser Edition (`web/` — Fastest Way)
+
+**Zero Visual Studio, zero CMake, zero Rust, zero `.exe` prompts:**
+
+```bash
+git clone https://github.com/vamshisonnathi/tableside-ai.git && cd tableside-ai
+npm install && npm start
+```
+
+- Opens `TableSide AI — Browser Edition` directly in your browser (or visit [GitHub Pages](https://vamshisonnathi.github.io/tableside-ai/) directly without cloning).
+- **Local AI in Browser:** Downloads **Whisper (`onnx-community/whisper-base.en`)** + **Qwen 2.5 WebGPU (`@mlc-ai/web-llm`)** directly from Hugging Face once and caches them in browser storage (`IndexedDB`/Cache Storage).
+- **Live Meeting Copilot:** Captures your Mic (`You`) + Google Meet / Teams / Zoom browser tab audio (`Them`, zero drivers) and generates **Suggested Answers**, **Questions to Ask Them**, **Recap & Actions**, and **Ask**.
+- **Text Fix & Cloud Polish:** Instant in-browser proofreading (`Ctrl/Cmd+Enter`) plus optional 1-click Cloud AI (**Gemini**, **ChatGPT**, **Claude**, or **Groq**).
+
+---
+
+## Option B: Native Desktop Edition (`src-tauri/` — System-Wide Hotkeys)
+
+Use the Desktop Edition when you want **system-wide `Cmd+Shift+G` / `Ctrl+Shift+G` inside any native desktop app** (Mail, Slack, Word, Notepad) and native macOS CoreAudio call capture:
+
+1. **Prebuilt Installer (no compilers needed):** Download from [GitHub Releases](https://github.com/vamshisonnathi/tableside-ai/releases).
+2. **Build from source:**
 
 **macOS / Linux:**
 ```bash
@@ -19,7 +43,7 @@ git clone https://github.com/vamshisonnathi/tableside-ai.git && cd tableside-ai 
 git clone https://github.com/vamshisonnathi/tableside-ai.git; cd tableside-ai; .\start.ps1
 ```
 
-`start.sh` (macOS) and `start.ps1` (Windows `winget`) automatically check/install missing prerequisites (`node`, `cmake`, `rustup`, plus `llama.cpp` on macOS or VS C++ Build Tools on Windows), run `npm install`, and launch `TableSide AI`. For a standalone native `.app` / installer bundle instead of dev mode, run `./start.sh --build` (macOS/Linux) or `.\start.ps1 -Build` (Windows). Once open, **Meeting Copilot works 100% offline automatically** (Whisper + local Qwen 2.5 3B).
+`start.sh` (macOS) and `start.ps1` (Windows `winget`) check/install missing native prerequisites (`node`, `cmake`, `rustup`, plus `llama.cpp` on macOS or VS C++ Build Tools on Windows), install dependencies, and launch `TableSide AI`. For a standalone native `.app` / installer bundle instead of dev mode, run `./start.sh --build` (macOS/Linux) or `.\start.ps1 -Build` (Windows). Once open, **Meeting Copilot works 100% offline automatically** (Whisper + local Qwen 2.5 3B).
 
 <details>
 <summary>Manual prerequisites & release build</summary>
@@ -91,8 +115,10 @@ See [PRIVACY.md](PRIVACY.md) for full details.
 ## Development & Tests
 
 ```bash
-npm test                     # runs all Rust workspace tests + TypeScript & Vite build
-npm run check                # typecheck + cargo check across all targets
+npm start                    # launch zero-install Browser Edition (web/)
+npm run web:build            # typecheck + production bundle for Browser Edition
+npm test                     # runs all Rust workspace tests + Desktop TypeScript & Vite build
+npm run check                # desktop typecheck + cargo check across all targets
 # Optional: probe mic + loopback audio levels directly from terminal
 cargo run --manifest-path src-tauri/Cargo.toml -p tableside-ai-audio --bin audio_probe -- ./audio-probe 5
 ```

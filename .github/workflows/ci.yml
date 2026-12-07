@@ -45,6 +45,12 @@ jobs:
           npm ci
           npm run build
 
+      - name: Verify Browser Edition build
+        working-directory: web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
       - name: Run Rust workspace tests
         working-directory: src-tauri
         run: cargo test --workspace
