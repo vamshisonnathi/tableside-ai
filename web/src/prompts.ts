@@ -113,10 +113,18 @@ export function retrieveContext(meetingContext: string, query: string, maxChars 
     .join("\n\n");
 }
 
-export function formatTranscript(lines: TranscriptLine[], maxTurns = 30): string {
+export function formatTranscript(lines: TranscriptLine[], maxTurns = 30, maxChars = 6000): string {
   const recent = lines.slice(-maxTurns);
   if (recent.length === 0) return "(No speech captured yet.)";
-  return recent.map((line) => `${line.speaker}: ${line.text}`).join("\n");
+  const out: string[] = [];
+  let used = 0;
+  for (let i = recent.length - 1; i >= 0; i--) {
+    const formatted = `${recent[i].speaker}: ${recent[i].text}`;
+    if (used > 0 && used + formatted.length + 1 > maxChars) break;
+    used += (used > 0 ? 1 : 0) + formatted.length;
+    out.push(formatted);
+  }
+  return out.reverse().join("\n");
 }
 
 export function cleanReply(raw: string): string {

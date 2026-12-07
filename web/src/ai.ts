@@ -1,6 +1,6 @@
 import type { MLCEngineInterface } from "@mlc-ai/web-llm";
 
-export type ProviderId = "local" | "gemini" | "openai" | "claude" | "groq";
+export type ProviderId = "local" | "local_server" | "gemini" | "openai" | "claude" | "groq";
 
 export interface ProviderMeta {
   id: ProviderId;
@@ -14,11 +14,19 @@ export interface ProviderMeta {
 export const PROVIDERS: ProviderMeta[] = [
   {
     id: "local",
-    label: "100% Offline (Local Browser AI)",
+    label: "100% Offline (Browser AI)",
     defaultModel: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
     needsKey: false,
     keyUrl: "",
-    subtitle: "Uses WebGPU if enabled, or CPU WASM automatically — zero servers, zero logins",
+    subtitle: "WebGPU when enabled, or CPU WASM fallback — zero servers, zero keys",
+  },
+  {
+    id: "local_server",
+    label: "Local Server (Ollama / llama.cpp)",
+    defaultModel: "qwen2.5:3b",
+    needsKey: false,
+    keyUrl: "",
+    subtitle: "Connects to localhost:11434 or :8080 — native speed, 100% private",
   },
   {
     id: "gemini",
@@ -258,11 +266,34 @@ export interface CompleteOptions {
   provider: ProviderId;
   model?: string;
   apiKey?: string;
+  localEndpoint?: string;
   system: string;
   user: string;
   maxTokens?: number;
   onToken?: (delta: string, full: string) => void;
   onLoadStatus?: (text: string, percent?: number) => void;
+}
+
+function normalizeLocalEndpoint(raw?: string): string {
+  const trimmed = (raw ?? "").trim() || "http://127.0.0.1:8080/v1/chat/completions";
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Local server URL must be valid (e.g. http://127.0.0.1:11434/v1/chat/completions).");
+  }
+  const isLoopback =
+    parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "::1";
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Local server endpoint must use http:// or https://.");
+  }
+  if (parsed.protocol === "http:" && !isLoopback) {
+    throw new Error("Plaintext http:// endpoints are restricted to localhost / 127.0.0.1.");
+  }
+  if (parsed.pathname === "/" || parsed.pathname === "") {
+    parsed.pathname = "/v1/chat/completions";
+  }
+  return parsed.toString();
 }
 
 async function runLocalCompletion(
@@ -346,6 +377,39 @@ export async function completeChat(opts: CompleteOptions): Promise<string> {
 
   if (opts.provider === "local") {
     return runLocalCompletion(opts, model, true);
+  }
+
+  if (opts.provider === "local_server") {
+    const endpoint = normalizeLocalEndpoint(opts.localEndpoint);
+    let res: Response;
+    try {
+      res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          max_tokens: opts.maxTokens ?? 512,
+          cache_prompt: true,
+          messages: [
+            { role: "system", content: opts.system },
+            { role: "user", content: opts.user },
+          ],
+        }),
+      });
+    } catch {
+      throw new Error(
+        `Couldn't reach local server at ${endpoint}. Start Ollama (with OLLAMA_ORIGINS=*), llama-server, or LM Studio on localhost.`,
+      );
+    }
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json?.error?.message ?? `Local server returned HTTP ${res.status}`);
+    }
+    const text = (json?.choices?.[0]?.message?.content ?? "").trim();
+    if (!text) throw new Error("Local server replied without any text.");
+    opts.onToken?.(text, text);
+    return text;
   }
 
   const key = opts.apiKey?.trim() ?? "";

@@ -35,8 +35,10 @@ type AutoMode = "off" | "answer" | "questions" | "both";
 interface WebSettings {
   meetingProvider: ProviderId;
   fixProvider: ProviderId;
-  cloudProvider: Exclude<ProviderId, "local">;
+  cloudProvider: Exclude<ProviderId, "local" | "local_server">;
   localModel: string;
+  localEndpoint: string;
+  localServerModel: string;
   whisperModel: WhisperModelId;
   apiKey: string;
   callGoal: string;
@@ -56,6 +58,8 @@ const DEFAULT_SETTINGS: WebSettings = {
   fixProvider: "local",
   cloudProvider: "gemini",
   localModel: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
+  localEndpoint: "http://127.0.0.1:8080/v1/chat/completions",
+  localServerModel: "qwen2.5:3b",
   whisperModel: "onnx-community/whisper-base.en",
   apiKey: "",
   callGoal: "",
@@ -166,10 +170,19 @@ export function App() {
     setSettings((prev) => ({ ...prev, ...next }));
   }
 
+  const webGpuRef = useRef<boolean | null>(webGpuOk);
+  webGpuRef.current = webGpuOk;
+
   function resolveProviderConfig(providerId: ProviderId) {
     return {
       provider: providerId,
-      model: providerId === "local" ? settingsRef.current.localModel : undefined,
+      model:
+        providerId === "local"
+          ? settingsRef.current.localModel
+          : providerId === "local_server"
+            ? settingsRef.current.localServerModel
+            : undefined,
+      localEndpoint: settingsRef.current.localEndpoint,
       apiKey: settingsRef.current.apiKey,
     };
   }
@@ -191,9 +204,10 @@ export function App() {
       .slice(-3)
       .map((l) => l.text)
       .join(" ");
-    const pinnedContext = retrieveContext(mergedContext, recentFocus, 1500);
+    const isCpu = settingsRef.current.meetingProvider === "local" && webGpuRef.current === false;
+    const pinnedContext = retrieveContext(mergedContext, recentFocus, isCpu ? 350 : 1500);
     const system = buildSystemPrompt(basePrompt, pinnedContext);
-    const transcriptText = formatTranscript(currentLines);
+    const transcriptText = formatTranscript(currentLines, isCpu ? 8 : 30, isCpu ? 700 : 6000);
     const cfg = resolveProviderConfig(settingsRef.current.meetingProvider);
 
     try {
@@ -201,7 +215,7 @@ export function App() {
         ...cfg,
         system,
         user: `Transcript:\n${transcriptText}`,
-        maxTokens: 256,
+        maxTokens: isCpu ? 75 : 256,
         onLoadStatus: (text, pct) => {
           setStatus(text);
           if (typeof pct === "number") setDlPercent(pct < 100 ? pct : null);
@@ -359,12 +373,17 @@ export function App() {
       .slice(-4)
       .map((l) => l.text)
       .join(" ");
+    const isCpu = settings.meetingProvider === "local" && webGpuOk === false;
     const focusedContext =
       action === "recap"
-        ? mergedContext
-        : retrieveContext(mergedContext, recentFocus, 1500);
+        ? retrieveContext(mergedContext, recentFocus, isCpu ? 400 : 1800)
+        : retrieveContext(mergedContext, recentFocus, isCpu ? 350 : 1500);
     const system = buildSystemPrompt(base, focusedContext);
-    const transcriptText = formatTranscript(lines, action === "recap" ? 60 : 30);
+    const transcriptText = formatTranscript(
+      lines,
+      isCpu ? 8 : action === "recap" ? 60 : 30,
+      isCpu ? 700 : 6000,
+    );
     const label =
       action === "questions"
         ? "Questions to ask them"
@@ -377,6 +396,7 @@ export function App() {
         ...resolveProviderConfig(settings.meetingProvider),
         system,
         user: `Transcript:\n${transcriptText}`,
+        maxTokens: isCpu ? 75 : 512,
         onLoadStatus: (text, pct) => {
           setStatus(text);
           if (typeof pct === "number") setDlPercent(pct < 100 ? pct : null);
@@ -404,16 +424,18 @@ export function App() {
     setBusy(true);
     setAnswer("Thinking…");
 
+    const isCpu = settings.meetingProvider === "local" && webGpuOk === false;
     const mergedContext = composeMeetingContext(settings, settings.meetingContext);
-    const contextSnippet = retrieveContext(mergedContext, q);
+    const contextSnippet = retrieveContext(mergedContext, q, isCpu ? 350 : 1200);
     const system = buildSystemPrompt(ASK_SYSTEM, contextSnippet);
-    const transcriptText = formatTranscript(lines);
+    const transcriptText = formatTranscript(lines, isCpu ? 8 : 30, isCpu ? 700 : 6000);
 
     try {
       const reply = await completeChat({
         ...resolveProviderConfig(settings.meetingProvider),
         system,
         user: `Transcript:\n${transcriptText}\n\nQuestion: ${q}`,
+        maxTokens: isCpu ? 75 : 512,
         onLoadStatus: (text, pct) => {
           setStatus(text);
           if (typeof pct === "number") setDlPercent(pct < 100 ? pct : null);
@@ -514,7 +536,13 @@ export function App() {
     settings.callGoal.trim() || settings.theirExpectations.trim() || settings.referenceDocs.trim(),
   );
   const localBackendLabel =
-    webGpuOk === null ? "Offline Local" : webGpuOk ? "Offline WebGPU ✓" : "Offline CPU (WASM) ✓";
+    settings.meetingProvider === "local_server"
+      ? "Local Server ✓"
+      : webGpuOk === null
+        ? "Offline Local"
+        : webGpuOk
+          ? "Offline WebGPU ✓"
+          : "Offline CPU (WASM) ✓";
 
   return (
     <div className="workspace">
@@ -579,13 +607,15 @@ export function App() {
           <button
             type="button"
             className={
-              settings.meetingProvider === "local" || cloudConnected
+              settings.meetingProvider === "local" ||
+              settings.meetingProvider === "local_server" ||
+              cloudConnected
                 ? "status-pill ok"
                 : "status-pill"
             }
             onClick={() => setTab("settings")}
           >
-            {settings.meetingProvider === "local"
+            {settings.meetingProvider === "local" || settings.meetingProvider === "local_server"
               ? localBackendLabel
               : `${activeMeetingMeta?.label ?? "Cloud"} ✓`}
           </button>
@@ -799,6 +829,18 @@ export function App() {
                 <p className="hint">
                   Click <strong>Suggest Answer</strong>, <strong>Questions to Ask Them</strong>, or{" "}
                   <strong>Recap</strong> above — or ask anything below.
+                </p>
+              )}
+              {settings.meetingProvider === "local" && webGpuOk === false && (
+                <p className="hint">
+                  Running on browser CPU (~1–2 words/sec). For instant &lt;0.5s replies,{" "}
+                  <button
+                    type="button"
+                    className="ghost small"
+                    onClick={() => setTab("settings")}
+                  >
+                    Connect Free Gemini / Groq or Local Server →
+                  </button>
                 </p>
               )}
             </div>
@@ -1016,7 +1058,9 @@ export function App() {
                   const isOn =
                     p.id === "local"
                       ? settings.meetingProvider === "local"
-                      : settings.cloudProvider === p.id && cloudConnected;
+                      : p.id === "local_server"
+                        ? settings.meetingProvider === "local_server"
+                        : settings.cloudProvider === p.id && cloudConnected;
                   const activeText =
                     p.id === "local"
                       ? webGpuOk === false
@@ -1029,12 +1073,14 @@ export function App() {
                       type="button"
                       className={isOn ? "provider-card on" : "provider-card"}
                       onClick={() => {
-                        if (p.id === "local") {
-                          patchSettings({ meetingProvider: "local", fixProvider: "local" });
+                        if (p.id === "local" || p.id === "local_server") {
+                          patchSettings({ meetingProvider: p.id, fixProvider: p.id });
                           setStatus(
-                            webGpuOk === false
-                              ? "Switched to 100% Offline CPU (WASM) mode."
-                              : "Switched to 100% Offline Browser WebGPU mode.",
+                            p.id === "local_server"
+                              ? `Switched to Local Server (${settings.localEndpoint}).`
+                              : webGpuOk === false
+                                ? "Switched to 100% Offline CPU (WASM) mode."
+                                : "Switched to 100% Offline Browser WebGPU mode.",
                           );
                         } else {
                           patchSettings({ cloudProvider: p.id });
@@ -1089,6 +1135,27 @@ export function App() {
                   </select>
                 </label>
               </div>
+
+              {settings.meetingProvider === "local_server" && (
+                <div className="text-fix-grid">
+                  <label>
+                    Local Server Endpoint (localhost)
+                    <input
+                      value={settings.localEndpoint}
+                      onChange={(e) => patchSettings({ localEndpoint: e.target.value })}
+                      placeholder="http://127.0.0.1:8080/v1/chat/completions"
+                    />
+                  </label>
+                  <label>
+                    Local Server Model Name
+                    <input
+                      value={settings.localServerModel}
+                      onChange={(e) => patchSettings({ localServerModel: e.target.value })}
+                      placeholder="qwen2.5:3b"
+                    />
+                  </label>
+                </div>
+              )}
 
               {settings.meetingProvider === "local" && (
                 <div className="actions">

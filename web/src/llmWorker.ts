@@ -91,7 +91,7 @@ ctx.onmessage = async (event: MessageEvent) => {
       ];
 
       const output = await pipe(messages, {
-        max_new_tokens: Math.min(data.maxTokens ?? 120, 120),
+        max_new_tokens: Math.min(data.maxTokens ?? 75, 85),
         do_sample: false,
         streamer,
       });
