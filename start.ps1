@@ -5,6 +5,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+Remove-Item Env:NODE_ENV -ErrorAction SilentlyContinue
 
 function Refresh-ToolPath {
     $userPath = [System.Environment]::GetEnvironmentVariable("Path", "User")
@@ -96,22 +97,29 @@ foreach ($cmd in @("node", "npm", "cargo", "cmake")) {
     }
 }
 
-if (-not (Test-Path "node_modules\.bin\tauri.cmd")) {
+$tauriCli = Join-Path $PSScriptRoot "node_modules\@tauri-apps\cli\tauri.js"
+$viteCli = Join-Path $PSScriptRoot "node_modules\vite\bin\vite.js"
+
+if ((-not (Test-Path $tauriCli)) -or (-not (Test-Path $viteCli))) {
     Write-Host "Installing JavaScript dependencies..."
-    npm install
+    & npm install --include=dev
+    if ($LASTEXITCODE -ne 0) {
+        Write-Error "npm install failed with exit code $LASTEXITCODE."
+        exit $LASTEXITCODE
+    }
 }
 
 if ($Test) {
     Write-Host "Running TableSide AI tests & build check..."
-    npm test
+    & npm test
     exit $LASTEXITCODE
 }
 
 if ($Build) {
     Write-Host "Building native TableSide AI installer..."
-    npm run tauri build
+    & node $tauriCli build
     exit $LASTEXITCODE
 }
 
 Write-Host "Starting TableSide AI..."
-npm run tauri dev
+& node $tauriCli dev
