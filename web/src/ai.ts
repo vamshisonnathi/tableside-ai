@@ -70,29 +70,91 @@ export async function detectWebGpu(): Promise<boolean> {
   }
 }
 
+async function resolveSupportedLocalModel(requested: string): Promise<string> {
+  try {
+    const nav = navigator as Navigator & {
+      gpu?: { requestAdapter(): Promise<{ features?: { has(name: string): boolean } } | null> };
+    };
+    const adapter = await nav.gpu?.requestAdapter();
+    if (adapter && !adapter.features?.has("shader-f16") && requested.includes("-q4f16_1-")) {
+      return requested.replace("-q4f16_1-", "-q4f32_1-");
+    }
+  } catch {
+    // Fall back to requested model ID.
+  }
+  return requested;
+}
+
 let cachedEngine: MLCEngineInterface | null = null;
 let cachedModelId = "";
+let loadingPromise: Promise<{ engine: MLCEngineInterface; modelId: string }> | null = null;
 
-async function getLocalEngine(
-  modelId: string,
+function isEngineLoaded(engine: MLCEngineInterface, modelId: string): boolean {
+  const internal = engine as unknown as {
+    loadedModelIdToPipeline?: Map<string, unknown>;
+  };
+  if (internal.loadedModelIdToPipeline instanceof Map) {
+    return internal.loadedModelIdToPipeline.has(modelId);
+  }
+  return true;
+}
+
+export async function preloadLocalModel(
+  requestedModelId: string,
   onStatus?: (text: string, percent?: number) => void,
-): Promise<MLCEngineInterface> {
-  if (cachedEngine && cachedModelId === modelId) return cachedEngine;
+): Promise<void> {
+  await ensureLocalEngine(requestedModelId, onStatus);
+}
+
+async function ensureLocalEngine(
+  requestedModelId: string,
+  onStatus?: (text: string, percent?: number) => void,
+): Promise<{ engine: MLCEngineInterface; modelId: string }> {
+  const targetModel = await resolveSupportedLocalModel(requestedModelId);
+
+  if (cachedEngine && cachedModelId === targetModel && isEngineLoaded(cachedEngine, targetModel)) {
+    return { engine: cachedEngine, modelId: targetModel };
+  }
+
+  if (loadingPromise) {
+    const res = await loadingPromise;
+    if (res.modelId === targetModel && isEngineLoaded(res.engine, targetModel)) {
+      return res;
+    }
+  }
+
   if (!(await detectWebGpu())) {
     throw new Error(
-      "WebGPU isn't enabled in this browser. Use Chrome/Edge 113+ with hardware acceleration, or pick Gemini / Groq in Settings.",
+      "WebGPU isn't enabled in this browser. Use Chrome/Edge 113+ with hardware acceleration, or connect Gemini / Groq in Settings.",
     );
   }
-  onStatus?.(`Loading ${modelId} into browser WebGPU cache…`, 0);
-  const webllm = await import("@mlc-ai/web-llm");
-  const engine = await webllm.CreateMLCEngine(modelId, {
-    initProgressCallback: (report) => {
-      onStatus?.(report.text, Math.round((report.progress ?? 0) * 100));
-    },
-  });
-  cachedEngine = engine;
-  cachedModelId = modelId;
-  return engine;
+
+  loadingPromise = (async () => {
+    onStatus?.(`Loading ${targetModel} into WebGPU…`, 0);
+    const webllm = await import("@mlc-ai/web-llm");
+    const engine = new webllm.MLCEngine({
+      initProgressCallback: (report) => {
+        onStatus?.(report.text, Math.round((report.progress ?? 0) * 100));
+      },
+    });
+    await engine.reload(targetModel);
+    if (!isEngineLoaded(engine, targetModel)) {
+      throw new Error("WebGPU failed to finish loading the model. Try Qwen 2.5 0.5B in Settings or connect Cloud AI.");
+    }
+    cachedEngine = engine;
+    cachedModelId = targetModel;
+    return { engine, modelId: targetModel };
+  })();
+
+  try {
+    return await loadingPromise;
+  } catch (err) {
+    cachedEngine = null;
+    cachedModelId = "";
+    throw err;
+  } finally {
+    loadingPromise = null;
+  }
 }
 
 export interface CompleteOptions {
@@ -106,14 +168,16 @@ export interface CompleteOptions {
   onLoadStatus?: (text: string, percent?: number) => void;
 }
 
-export async function completeChat(opts: CompleteOptions): Promise<string> {
-  const meta = PROVIDERS.find((p) => p.id === opts.provider) ?? PROVIDERS[0];
-  const model = opts.model?.trim() || meta.defaultModel;
-
-  if (opts.provider === "local") {
-    const engine = await getLocalEngine(model, opts.onLoadStatus);
+async function runLocalCompletion(
+  opts: CompleteOptions,
+  requestedModel: string,
+  retryOnUnloaded: boolean,
+): Promise<string> {
+  const { engine, modelId } = await ensureLocalEngine(requestedModel, opts.onLoadStatus);
+  try {
     if (opts.onToken) {
       const stream = await engine.chat.completions.create({
+        model: modelId,
         messages: [
           { role: "system", content: opts.system },
           { role: "user", content: opts.user },
@@ -134,6 +198,7 @@ export async function completeChat(opts: CompleteOptions): Promise<string> {
     }
 
     const res = await engine.chat.completions.create({
+      model: modelId,
       messages: [
         { role: "system", content: opts.system },
         { role: "user", content: opts.user },
@@ -142,6 +207,29 @@ export async function completeChat(opts: CompleteOptions): Promise<string> {
       max_tokens: opts.maxTokens ?? 512,
     });
     return (res.choices[0]?.message?.content ?? "").trim();
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const shouldReload =
+      retryOnUnloaded &&
+      (msg.includes("Model not loaded") ||
+        msg.includes("reload") ||
+        msg.includes("Device was lost"));
+    if (shouldReload) {
+      cachedEngine = null;
+      cachedModelId = "";
+      opts.onLoadStatus?.("Reloading WebGPU model…", 0);
+      return runLocalCompletion(opts, requestedModel, false);
+    }
+    throw err;
+  }
+}
+
+export async function completeChat(opts: CompleteOptions): Promise<string> {
+  const meta = PROVIDERS.find((p) => p.id === opts.provider) ?? PROVIDERS[0];
+  const model = opts.model?.trim() || meta.defaultModel;
+
+  if (opts.provider === "local") {
+    return runLocalCompletion(opts, model, true);
   }
 
   const key = opts.apiKey?.trim() ?? "";

@@ -3,6 +3,7 @@ import {
   completeChat,
   detectWebGpu,
   LOCAL_WEB_MODELS,
+  preloadLocalModel,
   PROVIDERS,
   type ProviderId,
 } from "./ai";
@@ -74,6 +75,19 @@ function stamp(tMs: number): string {
   return `${m}:${s}`;
 }
 
+function speakerSlot(speaker: string, lines: TranscriptLine[]): number {
+  if (speaker === "You") return 0;
+  if (speaker === "Them") return 1;
+  const extras: string[] = [];
+  for (const item of lines) {
+    if (item.speaker !== "You" && item.speaker !== "Them" && !extras.includes(item.speaker)) {
+      extras.push(item.speaker);
+    }
+  }
+  const idx = extras.indexOf(speaker);
+  return 2 + ((idx >= 0 ? idx : extras.length) % 4);
+}
+
 export function App() {
   const [settings, setSettings] = useState<WebSettings>(loadSettings);
   const [tab, setTab] = useState<WorkspaceTab>("live");
@@ -84,6 +98,10 @@ export function App() {
   const [lines, setLines] = useState<TranscriptLine[]>([]);
   const [interimYou, setInterimYou] = useState("");
   const [interimThem, setInterimThem] = useState("");
+  const [interimYouSpeaker, setInterimYouSpeaker] = useState("You");
+  const [interimThemSpeaker, setInterimThemSpeaker] = useState("Them");
+  const [renamingKey, setRenamingKey] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [answer, setAnswer] = useState<string | null>(null);
   const [asks, setAsks] = useState<QaPair[]>([]);
   const [question, setQuestion] = useState("");
@@ -101,6 +119,7 @@ export function App() {
   const settingsRef = useRef(settings);
   const linesRef = useRef(lines);
   const modeRef = useRef(mode);
+  const speakerRenamesRef = useRef<Record<string, string>>({});
 
   settingsRef.current = settings;
   linesRef.current = lines;
@@ -180,18 +199,65 @@ export function App() {
     }
   }
 
+  function displaySpeaker(raw: string): string {
+    return speakerRenamesRef.current[raw] ?? raw;
+  }
+
+  function saveSpeakerRename(currentName: string) {
+    const next = renameDraft.trim();
+    setRenamingKey(null);
+    if (!next || next === currentName) return;
+
+    const map = speakerRenamesRef.current;
+    for (const key of Object.keys(map)) {
+      if (map[key] === currentName) {
+        map[key] = next;
+      }
+    }
+    map[currentName] = next;
+
+    setLines((prev) =>
+      prev.map((line) => (line.speaker === currentName ? { ...line, speaker: next } : line)),
+    );
+    if (interimYouSpeaker === currentName) setInterimYouSpeaker(next);
+    if (interimThemSpeaker === currentName) setInterimThemSpeaker(next);
+  }
+
+  async function warmLocalAi() {
+    setBusy(true);
+    try {
+      await preloadLocalModel(settings.localModel, (msg, pct) => {
+        setStatus(msg);
+        if (typeof pct === "number") setDlPercent(pct < 100 ? pct : null);
+      });
+      setDlPercent(null);
+      setStatus(`Offline ${settings.localModel} loaded and ready in WebGPU.`);
+    } catch (err) {
+      setDlPercent(null);
+      setStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function startCapture(includeCallTab: boolean) {
     if (running) return;
     setStatus("Starting local browser speech recognition…");
     const speech = new BrowserSpeechSession(settings.whisperModel, {
       onStatus: (msg) => setStatus(msg),
       onProgress: (pct) => setDlPercent(pct),
-      onInterim: (lane, txt) => {
-        if (lane === "You") setInterimYou(txt);
-        else setInterimThem(txt);
+      onInterim: (lane, rawSpeaker, txt) => {
+        const shown = displaySpeaker(rawSpeaker);
+        if (lane === "You") {
+          setInterimYouSpeaker(shown);
+          setInterimYou(txt);
+        } else {
+          setInterimThemSpeaker(shown);
+          setInterimThem(txt);
+        }
       },
-      onTranscript: (lane, text, tMs) => {
-        const entry: TranscriptLine = { tMs, speaker: lane, lane, text };
+      onTranscript: (lane, rawSpeaker, text, tMs) => {
+        const entry: TranscriptLine = { tMs, speaker: displaySpeaker(rawSpeaker), lane, text };
         setLines((prev) => {
           const updated = [...prev, entry];
           if (lane === "Them" && modeRef.current !== "off") {
@@ -452,7 +518,7 @@ export function App() {
             <div className="pane-bar">
               <div>
                 <strong>Conversation</strong>{" "}
-                <span className="hint">You (mic) vs Them (shared call tab)</span>
+                <span className="hint">Auto-separates voices · click any name to rename</span>
               </div>
               <div className="chip-row">
                 <button type="button" className="ghost small" onClick={downloadMarkdown}>
@@ -462,6 +528,7 @@ export function App() {
                   type="button"
                   className="ghost small"
                   onClick={() => {
+                    speakerRenamesRef.current = {};
                     setLines([]);
                     setAsks([]);
                     setAnswer(null);
@@ -493,22 +560,55 @@ export function App() {
                   </div>
                 )}
 
-                {lines.map((line, i) => (
-                  <div key={`${line.tMs}-${i}`} className={`turn ${line.lane === "Them" ? "them" : "you"}`}>
-                    <div className="turn-meta">
-                      <span className={`speaker-tag ${line.lane === "Them" ? "them" : "you"}`}>
-                        {line.speaker}
-                      </span>
-                      <span className="turn-time">{stamp(line.tMs)}</span>
+                {lines.map((line, i) => {
+                  const slot = speakerSlot(line.speaker, lines);
+                  const rowKey = `${line.tMs}-${i}`;
+                  const side = line.lane === "Them" ? "them" : "you";
+                  return (
+                    <div key={rowKey} className={`turn ${side} sp-${slot}`}>
+                      <div className="turn-meta">
+                        {renamingKey === rowKey ? (
+                          <input
+                            className="rename-input"
+                            autoFocus
+                            value={renameDraft}
+                            onChange={(e) => setRenameDraft(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                saveSpeakerRename(line.speaker);
+                              } else if (e.key === "Escape") {
+                                setRenamingKey(null);
+                              }
+                            }}
+                            onBlur={() => saveSpeakerRename(line.speaker)}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            className={`speaker-tag sp-${slot}`}
+                            title="Click to rename this speaker"
+                            onClick={() => {
+                              setRenamingKey(rowKey);
+                              setRenameDraft(line.speaker);
+                            }}
+                          >
+                            {line.speaker}
+                          </button>
+                        )}
+                        <span className="turn-time">{stamp(line.tMs)}</span>
+                      </div>
+                      <p className="turn-text">{line.text}</p>
                     </div>
-                    <p className="turn-text">{line.text}</p>
-                  </div>
-                ))}
+                  );
+                })}
 
                 {interimThem && (
-                  <div className="turn them interim">
+                  <div className={`turn them interim sp-${speakerSlot(interimThemSpeaker, lines)}`}>
                     <div className="turn-meta">
-                      <span className="speaker-tag them">Them</span>
+                      <span className={`speaker-tag sp-${speakerSlot(interimThemSpeaker, lines)}`}>
+                        {interimThemSpeaker}
+                      </span>
                       <span className="turn-time">speaking…</span>
                     </div>
                     <p className="turn-text">{interimThem}</p>
@@ -516,9 +616,11 @@ export function App() {
                 )}
 
                 {interimYou && (
-                  <div className="turn you interim">
+                  <div className={`turn you interim sp-${speakerSlot(interimYouSpeaker, lines)}`}>
                     <div className="turn-meta">
-                      <span className="speaker-tag you">You</span>
+                      <span className={`speaker-tag sp-${speakerSlot(interimYouSpeaker, lines)}`}>
+                        {interimYouSpeaker}
+                      </span>
                       <span className="turn-time">speaking…</span>
                     </div>
                     <p className="turn-text">{interimYou}</p>
@@ -794,6 +896,14 @@ export function App() {
                   </select>
                 </label>
               </div>
+
+              {webGpuOk && settings.meetingProvider === "local" && (
+                <div className="actions">
+                  <button type="button" className="ghost" disabled={busy} onClick={() => void warmLocalAi()}>
+                    Preload Offline Qwen Model Now
+                  </button>
+                </div>
+              )}
 
               <label>
                 Optional Cloud API Key (saved only in your browser localStorage)

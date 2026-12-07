@@ -16,34 +16,22 @@ const ctx = self as unknown as {
   onmessage: ((ev: MessageEvent) => void) | null;
 };
 
-async function supportsWebGpu(): Promise<boolean> {
-  try {
-    const nav = navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } };
-    if (!nav.gpu) return false;
-    const adapter = await nav.gpu.requestAdapter();
-    return Boolean(adapter);
-  } catch {
-    return false;
-  }
-}
-
 async function ensurePipeline(modelId: string): Promise<AsrPipeline> {
   if (extractor && loadedModelId === modelId) return extractor;
   if (loadingPromise && loadedModelId === modelId) return loadingPromise;
 
   loadedModelId = modelId;
   loadingPromise = (async () => {
-    const useGpu = await supportsWebGpu();
+    // Run Whisper on WASM q8 in a dedicated worker so 100% of WebGPU VRAM stays free for
+    // WebLLM (Qwen 2.5), preventing WebGPU device-lost / ModelNotLoaded errors during calls.
     ctx.postMessage({
       type: "status",
-      message: `Loading Whisper (${modelId}) via ${useGpu ? "WebGPU" : "WASM"}…`,
+      message: `Loading offline speech model (${modelId})…`,
     });
 
     const loaded = (await pipeline("automatic-speech-recognition", modelId, {
-      device: useGpu ? "webgpu" : "wasm",
-      dtype: useGpu
-        ? { encoder_model: "fp32", decoder_model_merged: "q4" }
-        : "q8",
+      device: "wasm",
+      dtype: "q8",
       progress_callback: (info: { status?: string; file?: string; progress?: number }) => {
         if (info.status === "progress" && typeof info.progress === "number") {
           ctx.postMessage({
@@ -56,7 +44,7 @@ async function ensurePipeline(modelId: string): Promise<AsrPipeline> {
     })) as unknown as AsrPipeline;
 
     extractor = loaded;
-    ctx.postMessage({ type: "ready", modelId, backend: useGpu ? "WebGPU" : "WASM" });
+    ctx.postMessage({ type: "ready", modelId, backend: "Browser WASM" });
     return loaded;
   })();
 

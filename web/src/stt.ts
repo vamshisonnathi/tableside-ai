@@ -1,21 +1,25 @@
+import { SpeakerTracker } from "./diarize";
+
 export type WhisperModelId = "onnx-community/whisper-tiny.en" | "onnx-community/whisper-base.en";
 
 export interface CaptureCallbacks {
   onStatus: (message: string) => void;
   onProgress: (percent: number | null, label?: string) => void;
-  onInterim: (lane: "You" | "Them", text: string) => void;
-  onTranscript: (lane: "You" | "Them", text: string, tMs: number) => void;
+  onInterim: (lane: "You" | "Them", speaker: string, text: string) => void;
+  onTranscript: (lane: "You" | "Them", speaker: string, text: string, tMs: number) => void;
   onError: (message: string) => void;
 }
 
 const TARGET_RATE = 16_000;
-const MIN_SAMPLES = 8_000; // 0.5s
-const MAX_SAMPLES = 56_000; // 3.5s
-const SILENCE_MS = 500;
-const RMS_THRESHOLD = 0.012;
+const MIN_SAMPLES = 7_200; // ~0.45s
+const MAX_SAMPLES = 64_000; // 4.0s max turn before flush
+const OVERLAP_SAMPLES = 6_400; // 0.4s tail carry-over so boundary words aren't dropped
+const SILENCE_MS = 520;
+const RMS_THRESHOLD = 0.0055; // catches both close mic and laptop speaker audio
+const PREROLL_FRAMES = 3; // ~300ms pre-roll before VAD triggers
 
 function downsample(input: Float32Array, fromRate: number): Float32Array {
-  if (fromRate === TARGET_RATE) return input;
+  if (fromRate === TARGET_RATE) return new Float32Array(input);
   const ratio = fromRate / TARGET_RATE;
   const length = Math.max(1, Math.floor(input.length / ratio));
   const out = new Float32Array(length);
@@ -35,6 +39,16 @@ function calcRms(buf: Float32Array): number {
   return Math.sqrt(sum / Math.max(1, buf.length));
 }
 
+function mergeChunks(chunks: Float32Array[], totalSamples: number): Float32Array {
+  const merged = new Float32Array(totalSamples);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+  return merged;
+}
+
 function isHallucination(text: string): boolean {
   const cleaned = text.trim();
   if (!cleaned) return true;
@@ -51,10 +65,12 @@ function isHallucination(text: string): boolean {
 }
 
 interface LaneBuffer {
+  preroll: Float32Array[];
   chunks: Float32Array[];
   samples: number;
   lastVoiceAt: number;
   speaking: boolean;
+  tracker: SpeakerTracker;
 }
 
 export class BrowserSpeechSession {
@@ -85,7 +101,7 @@ export class BrowserSpeechSession {
         this.cb.onProgress(msg.percent, msg.file);
       } else if (msg.type === "ready") {
         this.cb.onProgress(null);
-        this.cb.onStatus(`Listening live (${msg.backend ?? "Browser"} Whisper ready)`);
+        this.cb.onStatus("Listening live (offline browser Whisper + speaker separation ready)");
       } else if (msg.type === "error" && msg.message) {
         this.cb.onError(msg.message);
       }
@@ -101,8 +117,15 @@ export class BrowserSpeechSession {
     this.startedAt = Date.now();
     this.preload();
 
+    // Disable browser echo cancellation / noise suppression in Mic-only mode so voices coming
+    // from laptop speakers aren't filtered out and single-mic diarization can separate speakers.
     const micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+      audio: {
+        echoCancellation: includeCallTabAudio,
+        noiseSuppression: includeCallTabAudio,
+        autoGainControl: true,
+        channelCount: 1,
+      },
     });
     this.streams.push(micStream);
 
@@ -113,7 +136,6 @@ export class BrowserSpeechSession {
           video: true,
           audio: { echoCancellation: false, noiseSuppression: false } as MediaTrackConstraints,
         });
-        // Never keep screen video — immediately stop video tracks and keep only audio.
         for (const vTrack of display.getVideoTracks()) vTrack.stop();
         if (display.getAudioTracks().length > 0) {
           tabStream = new MediaStream(display.getAudioTracks());
@@ -151,32 +173,38 @@ export class BrowserSpeechSession {
     silentGain.gain.value = 0;
 
     const state: LaneBuffer = {
+      preroll: [],
       chunks: [],
       samples: 0,
       lastVoiceAt: 0,
       speaking: false,
+      tracker: new SpeakerTracker(lane),
     };
 
-    const flush = () => {
+    const flush = (keepOverlap: boolean) => {
       if (state.samples < MIN_SAMPLES) {
         state.chunks = [];
         state.samples = 0;
         if (state.speaking) {
           state.speaking = false;
-          this.cb.onInterim(lane, "");
+          this.cb.onInterim(lane, lane, "");
         }
         return;
       }
-      const merged = new Float32Array(state.samples);
-      let offset = 0;
-      for (const c of state.chunks) {
-        merged.set(c, offset);
-        offset += c.length;
+      const merged = mergeChunks(state.chunks, state.samples);
+      if (keepOverlap && merged.length > OVERLAP_SAMPLES) {
+        const tail = merged.slice(merged.length - OVERLAP_SAMPLES);
+        state.chunks = [tail];
+        state.samples = tail.length;
+        state.speaking = true;
+      } else {
+        state.chunks = [];
+        state.samples = 0;
+        state.speaking = false;
       }
-      state.chunks = [];
-      state.samples = 0;
-      state.speaking = false;
-      this.enqueueTranscription(merged, lane, Date.now() - this.startedAt);
+
+      const speaker = state.tracker.identify(merged);
+      this.enqueueTranscription(merged, lane, speaker, Date.now() - this.startedAt);
     };
 
     processor.onaudioprocess = (event: AudioProcessingEvent) => {
@@ -190,17 +218,33 @@ export class BrowserSpeechSession {
         state.lastVoiceAt = now;
         if (!state.speaking) {
           state.speaking = true;
-          this.cb.onInterim(lane, "speaking…");
+          for (const pre of state.preroll) {
+            state.chunks.push(pre);
+            state.samples += pre.length;
+          }
+          state.preroll = [];
+          this.cb.onInterim(lane, lane, "speaking…");
         }
         state.chunks.push(down);
         state.samples += down.length;
-        if (state.samples >= MAX_SAMPLES) flush();
+
+        if (state.samples >= 12_800) {
+          const preview = mergeChunks(state.chunks, state.samples);
+          const guess = state.tracker.peekLabel(preview);
+          this.cb.onInterim(lane, guess, "speaking…");
+        }
+        if (state.samples >= MAX_SAMPLES) {
+          flush(true);
+        }
       } else if (state.speaking) {
         state.chunks.push(down);
         state.samples += down.length;
         if (now - state.lastVoiceAt >= SILENCE_MS) {
-          flush();
+          flush(false);
         }
+      } else {
+        state.preroll.push(down);
+        if (state.preroll.length > PREROLL_FRAMES) state.preroll.shift();
       }
     };
 
@@ -210,7 +254,12 @@ export class BrowserSpeechSession {
     this.processors.push(processor);
   }
 
-  private enqueueTranscription(audio: Float32Array, lane: "You" | "Them", tMs: number) {
+  private enqueueTranscription(
+    audio: Float32Array,
+    lane: "You" | "Them",
+    speaker: string,
+    tMs: number,
+  ) {
     this.queue = this.queue.then(
       () =>
         new Promise<void>((resolve) => {
@@ -224,13 +273,13 @@ export class BrowserSpeechSession {
             if (msg.id !== jobId) return;
             this.worker.removeEventListener("message", handler);
             if (msg.type === "result" && msg.text && !isHallucination(msg.text)) {
-              this.cb.onInterim(lane, "");
-              this.cb.onTranscript(lane, msg.text, tMs);
+              this.cb.onInterim(lane, speaker, "");
+              this.cb.onTranscript(lane, speaker, msg.text, tMs);
             } else if (msg.type === "error" && msg.message) {
-              this.cb.onInterim(lane, "");
+              this.cb.onInterim(lane, speaker, "");
               this.cb.onError(msg.message);
             } else {
-              this.cb.onInterim(lane, "");
+              this.cb.onInterim(lane, speaker, "");
             }
             resolve();
           };

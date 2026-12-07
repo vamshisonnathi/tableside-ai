@@ -324,8 +324,63 @@ button.mode-pill.on {
   font-weight: 600;
 }
 
-.speaker-tag.you {
+button.speaker-tag {
+  background: transparent;
+  color: inherit;
+  border: 0;
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+button.speaker-tag:hover {
+  text-decoration: underline;
+}
+
+.rename-input {
+  width: 120px;
+  padding: 2px 6px;
+  font-size: 11px;
+  border-radius: 4px;
+}
+
+.speaker-tag.you,
+.speaker-tag.sp-0 {
   color: var(--accent);
+}
+
+.speaker-tag.them,
+.speaker-tag.sp-1 {
+  color: var(--fg);
+}
+
+.turn.sp-2 {
+  background: color-mix(in srgb, #14b8a6 12%, transparent);
+}
+.speaker-tag.sp-2 {
+  color: #14b8a6;
+}
+
+.turn.sp-3 {
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+}
+.speaker-tag.sp-3 {
+  color: #d97706;
+}
+
+.turn.sp-4 {
+  background: color-mix(in srgb, #a855f7 12%, transparent);
+}
+.speaker-tag.sp-4 {
+  color: #9333ea;
+}
+
+.turn.sp-5 {
+  background: color-mix(in srgb, #ec4899 12%, transparent);
+}
+.speaker-tag.sp-5 {
+  color: #db2777;
 }
 
 .turn-time {
