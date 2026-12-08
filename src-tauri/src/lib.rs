@@ -104,6 +104,7 @@ pub fn run() {
             live_set_mode,
             live_clear,
             live_rename_speaker,
+            live_import,
             live_export,
             show_overlay,
             hide_overlay,
@@ -361,6 +362,11 @@ fn live_clear(app: AppHandle) {
 #[tauri::command]
 fn live_rename_speaker(app: AppHandle, from: String, to: String) -> Result<(), String> {
     session::rename_speaker(&app, &from, &to)
+}
+
+#[tauri::command]
+fn live_import(app: AppHandle, markdown: String) -> Result<usize, String> {
+    session::import_markdown(&app, &markdown)
 }
 
 /// Hands the markdown to a save dialog. Returns once the dialog is open, not once it is answered.

@@ -164,13 +164,13 @@ export function parseImportedTranscript(raw: string): TranscriptLine[] {
     if (!trimmed || trimmed.startsWith("#")) continue;
     if (trimmed === "## Copilot Q&A") break;
 
-    // Match exported TableSide AI markdown: "- [01:23] **Speaker:** text"
-    const mdMatch = trimmed.match(/^-\s*\[(\d{2}):(\d{2})\]\s*\*\*([^*:]+):?\*\*\s*(.+)$/);
+    // Match both Web "[01:23] **Speaker:**" and Desktop "`01:23` **Speaker:**"
+    const mdMatch = trimmed.match(/^-\s*(?:\[(\d{2}):(\d{2})\]|`(\d{2}):(\d{2})`)\s*\*\*([^*:]+):?\*\*\s*(.+)$/);
     if (mdMatch) {
-      const mins = Number(mdMatch[1]);
-      const secs = Number(mdMatch[2]);
-      const speaker = mdMatch[3].trim();
-      const text = mdMatch[4].trim();
+      const mins = Number(mdMatch[1] ?? mdMatch[3]);
+      const secs = Number(mdMatch[2] ?? mdMatch[4]);
+      const speaker = mdMatch[5].trim();
+      const text = mdMatch[6].trim();
       const lane = speaker.toLowerCase().startsWith("them") ? "Them" : "You";
       parsed.push({ tMs: (mins * 60 + secs) * 1000, speaker, lane, text });
       continue;

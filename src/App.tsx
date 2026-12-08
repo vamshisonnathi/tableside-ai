@@ -718,14 +718,52 @@ export function App() {
 
             {section === "context" && (
               <>
-                <p className="sub">
-                  Paste your résumé, job description, product specs, or meeting agenda. Everything
-                  stays locally on your computer.
-                </p>
+                <div className="pane-bar">
+                  <p className="sub">
+                    Add your call goal, their expectations, résumé, specs, or agenda. Everything
+                    stays locally on your computer.
+                  </p>
+                  <label
+                    className="ghost small"
+                    style={{
+                      cursor: "pointer",
+                      padding: "3px 9px",
+                      border: "1px solid var(--line)",
+                      borderRadius: "6px",
+                      flexDirection: "row",
+                      width: "auto",
+                    }}
+                  >
+                    Upload .txt / .md
+                    <input
+                      type="file"
+                      accept=".txt,.md,.markdown,.csv,.json,.log"
+                      style={{ display: "none" }}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = "";
+                        if (!file || !live) return;
+                        try {
+                          const content = (await file.text()).trim().slice(0, 20000);
+                          if (!content) return;
+                          const sectionBlock = `--- ${file.name} ---\n${content}`;
+                          patchLive({
+                            meetingContext: live.meetingContext.trim()
+                              ? `${live.meetingContext.trim()}\n\n${sectionBlock}`
+                              : sectionBlock,
+                          });
+                          setStatus(`Added ${file.name} (${content.length} chars) — click Save Meeting Context.`);
+                        } catch (err) {
+                          setStatus(String(err));
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
                 <textarea
                   rows={8}
                   value={live.meetingContext}
-                  placeholder="Example: Role details, product pricing, key talking points, or goals for this call…"
+                  placeholder="Call goal, who they are & their expectations, product pricing, key talking points, or pasted docs…"
                   onChange={(e) => patchLive({ meetingContext: e.target.value })}
                 />
                 <div className="actions">
@@ -926,6 +964,37 @@ export function App() {
                 </span>
               </div>
               <div className="chip-row">
+                <label
+                  className="ghost small"
+                  style={{
+                    cursor: "pointer",
+                    padding: "3px 9px",
+                    border: "1px solid var(--line)",
+                    borderRadius: "6px",
+                    flexDirection: "row",
+                    width: "auto",
+                  }}
+                >
+                  Import .md
+                  <input
+                    type="file"
+                    accept=".md,.markdown,.txt,.log"
+                    style={{ display: "none" }}
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      try {
+                        const markdown = await file.text();
+                        const count = await invoke<number>("live_import", { markdown });
+                        await refreshSnapshot();
+                        setStatus(`Imported ${count} lines from ${file.name}.`);
+                      } catch (err) {
+                        setStatus(String(err));
+                      }
+                    }}
+                  />
+                </label>
                 <button
                   type="button"
                   className="ghost small"

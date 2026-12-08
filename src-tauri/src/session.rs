@@ -534,6 +534,29 @@ pub fn export_markdown(app: &AppHandle) -> String {
     out
 }
 
+pub fn import_markdown(app: &AppHandle, raw: &str) -> Result<usize, String> {
+    let state = app.state::<Live>();
+    lock(&state.gate).reset();
+    lock(&state.asks).clear();
+    lock(&state.renames).clear();
+    *lock(&state.answer) = None;
+
+    let count = lock(&state.transcript).import_markdown(raw);
+    if count == 0 {
+        return Err("No transcript lines found in that file.".to_string());
+    }
+
+    let mode = lock(&state.mode).as_str();
+    let _ = app.emit(
+        EVENT_STATE,
+        StatePayload {
+            running: is_running(app),
+            mode,
+        },
+    );
+    Ok(count)
+}
+
 /// Reads the engine's broadcast channels until the engine closes them (after flushing its final
 /// audio on stop), keeping the rolling buffer current and forwarding events to the overlay.
 fn spawn_bridge(

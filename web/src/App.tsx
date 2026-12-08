@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   completeChat,
   detectWebGpu,
+  LOCAL_WASM_MODELS,
   LOCAL_WEB_MODELS,
   preloadLocalModel,
   PROVIDERS,
@@ -37,6 +38,7 @@ interface WebSettings {
   fixProvider: ProviderId;
   cloudProvider: Exclude<ProviderId, "local" | "local_server">;
   localModel: string;
+  cpuModel: string;
   localEndpoint: string;
   localServerModel: string;
   whisperModel: WhisperModelId;
@@ -58,6 +60,7 @@ const DEFAULT_SETTINGS: WebSettings = {
   fixProvider: "local",
   cloudProvider: "gemini",
   localModel: "Qwen2.5-1.5B-Instruct-q4f16_1-MLC",
+  cpuModel: "onnx-community/SmolLM2-360M-Instruct-ONNX",
   localEndpoint: "http://127.0.0.1:8080/v1/chat/completions",
   localServerModel: "qwen2.5:3b",
   whisperModel: "onnx-community/whisper-base.en",
@@ -182,6 +185,7 @@ export function App() {
           : providerId === "local_server"
             ? settingsRef.current.localServerModel
             : undefined,
+      cpuModel: settingsRef.current.cpuModel,
       localEndpoint: settingsRef.current.localEndpoint,
       apiKey: settingsRef.current.apiKey,
     };
@@ -261,7 +265,7 @@ export function App() {
   async function warmLocalAi() {
     setBusy(true);
     try {
-      const backend = await preloadLocalModel(settings.localModel, (msg, pct) => {
+      const backend = await preloadLocalModel(settings.localModel, settings.cpuModel, (msg, pct) => {
         setStatus(msg);
         if (typeof pct === "number") setDlPercent(pct < 100 ? pct : null);
       });
@@ -1106,19 +1110,35 @@ export function App() {
               </div>
 
               <div className="text-fix-grid">
-                <label>
-                  Local WebGPU Model
-                  <select
-                    value={settings.localModel}
-                    onChange={(e) => patchSettings({ localModel: e.target.value })}
-                  >
-                    {LOCAL_WEB_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                {webGpuOk === false ? (
+                  <label>
+                    Local CPU Model (WASM)
+                    <select
+                      value={settings.cpuModel}
+                      onChange={(e) => patchSettings({ cpuModel: e.target.value })}
+                    >
+                      {LOCAL_WASM_MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <label>
+                    Local WebGPU Model
+                    <select
+                      value={settings.localModel}
+                      onChange={(e) => patchSettings({ localModel: e.target.value })}
+                    >
+                      {LOCAL_WEB_MODELS.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
 
                 <label>
                   Browser Whisper Speech Model
@@ -1161,7 +1181,7 @@ export function App() {
                 <div className="actions">
                   <button type="button" className="ghost" disabled={busy} onClick={() => void warmLocalAi()}>
                     {webGpuOk === false
-                      ? "Preload Offline CPU Model Now (~350 MB)"
+                      ? "Preload Offline CPU Model Now"
                       : "Preload Offline WebGPU Model Now"}
                   </button>
                 </div>

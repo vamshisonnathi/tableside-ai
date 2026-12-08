@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TableSide AI — Browser Edition</title>
+    <script>
+      window.coi = {
+        coepCredentialless: function () {
+          return true;
+        },
+        quiet: true,
+      };
+    </script>
+    <script src="./coi-serviceworker.js"></script>
   </head>
   <body>
     <div id="root"></div>

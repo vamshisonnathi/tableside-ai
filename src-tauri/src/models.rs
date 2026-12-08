@@ -431,7 +431,7 @@ pub async fn start_local_server(app: AppHandle, model_id: String) -> Result<Stri
     Ok(endpoint)
 }
 
-/// Installs `llama-server` automatically via Homebrew on macOS when missing.
+/// Installs `llama-server` automatically when missing (Homebrew on macOS, WinGet on Windows).
 pub async fn ensure_llama_server_installed() -> Result<(), String> {
     if find_binary("llama-server").is_some() {
         return Ok(());
@@ -472,7 +472,47 @@ pub async fn ensure_llama_server_installed() -> Result<(), String> {
         return Err("Homebrew finished, but llama-server still wasn't found on PATH.".to_string());
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        let Some(winget) = find_binary("winget") else {
+            return Err(
+                "llama-server isn't installed and winget wasn't found. Install llama.cpp \
+                 (https://github.com/ggml-org/llama.cpp) or start LM Studio / Ollama."
+                    .to_string(),
+            );
+        };
+
+        let output = tauri::async_runtime::spawn_blocking(move || {
+            Command::new(winget)
+                .args([
+                    "install",
+                    "-e",
+                    "--id",
+                    "ggml.llamacpp",
+                    "--accept-package-agreements",
+                    "--accept-source-agreements",
+                ])
+                .output()
+        })
+        .await
+        .map_err(|e| format!("Failed to wait for llama.cpp install: {e}"))?
+        .map_err(|e| format!("Couldn't run winget to install llama.cpp: {e}"))?;
+
+        if !output.status.success() && find_binary("llama-server").is_none() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!(
+                "Couldn't install llama.cpp via winget ({}).",
+                stderr.trim().chars().take(160).collect::<String>()
+            ));
+        }
+
+        if find_binary("llama-server").is_some() {
+            return Ok(());
+        }
+        return Err("WinGet finished, but llama-server.exe wasn't found yet. Restart TableSide AI or check PATH.".to_string());
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         Err("Install llama.cpp (`llama-server`) or start LM Studio / Ollama locally.".to_string())
     }
@@ -661,18 +701,40 @@ async fn probe(client: &Option<reqwest::Client>, url: &str) -> bool {
 }
 
 fn find_binary(name: &str) -> Option<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
+    let names: Vec<String> = if cfg!(target_os = "windows") && !name.ends_with(".exe") {
+        vec![format!("{name}.exe"), name.to_string()]
+    } else {
+        vec![name.to_string()]
+    };
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
     if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            candidates.push(dir.join(name));
-        }
+        dirs.extend(std::env::split_paths(&path_var));
     }
     #[cfg(target_os = "macos")]
     {
-        candidates.push(PathBuf::from("/opt/homebrew/bin").join(name));
-        candidates.push(PathBuf::from("/usr/local/bin").join(name));
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
     }
-    candidates.into_iter().find(|path| path.is_file())
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(&local_app).join("Microsoft/WinGet/Links"));
+        }
+        if let Ok(prog_files) = std::env::var("ProgramFiles") {
+            dirs.push(PathBuf::from(&prog_files).join("llama.cpp"));
+        }
+    }
+
+    for dir in dirs {
+        for bin in &names {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn supports_apple_foundation_models() -> bool {

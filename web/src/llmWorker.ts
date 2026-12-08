@@ -2,14 +2,16 @@ import { env, pipeline, TextStreamer, type TextGenerationPipeline } from "@huggi
 
 env.allowLocalModels = false;
 if (env.backends?.onnx?.wasm) {
-  const isolated = typeof self !== "undefined" && Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated);
+  const isolated =
+    typeof self !== "undefined" && Boolean((self as { crossOriginIsolated?: boolean }).crossOriginIsolated);
   const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 4;
   env.backends.onnx.wasm.numThreads = isolated ? Math.min(4, Math.max(2, cores - 1)) : 1;
 }
 
-const WASM_MODEL_ID = "onnx-community/Qwen2.5-0.5B-Instruct";
+const DEFAULT_WASM_MODEL = "onnx-community/SmolLM2-360M-Instruct-ONNX";
 
 let generator: TextGenerationPipeline | null = null;
+let loadedModelId = "";
 let loadingPromise: Promise<TextGenerationPipeline> | null = null;
 
 const ctx = self as unknown as {
@@ -17,24 +19,25 @@ const ctx = self as unknown as {
   onmessage: ((ev: MessageEvent) => void) | null;
 };
 
-async function ensureGenerator(): Promise<TextGenerationPipeline> {
-  if (generator) return generator;
-  if (loadingPromise) return loadingPromise;
+async function ensureGenerator(modelId: string): Promise<TextGenerationPipeline> {
+  if (generator && loadedModelId === modelId) return generator;
+  if (loadingPromise && loadedModelId === modelId) return loadingPromise;
 
+  loadedModelId = modelId;
   loadingPromise = (async () => {
     ctx.postMessage({
       type: "status",
-      message: `Loading offline CPU model (${WASM_MODEL_ID}, ~350 MB once)…`,
+      message: `Loading offline CPU model (${modelId}, cached once)…`,
     });
 
-    const pipe = (await pipeline("text-generation", WASM_MODEL_ID, {
+    const pipe = (await pipeline("text-generation", modelId, {
       device: "wasm",
       dtype: "q4",
       progress_callback: (info: { status?: string; file?: string; progress?: number }) => {
         if (info.status === "progress" && typeof info.progress === "number") {
           ctx.postMessage({
             type: "progress",
-            file: info.file ?? WASM_MODEL_ID,
+            file: info.file ?? modelId,
             percent: Math.round(info.progress),
           });
         }
@@ -42,13 +45,14 @@ async function ensureGenerator(): Promise<TextGenerationPipeline> {
     })) as unknown as TextGenerationPipeline;
 
     generator = pipe;
-    ctx.postMessage({ type: "ready", modelId: WASM_MODEL_ID });
+    ctx.postMessage({ type: "ready", modelId });
     return pipe;
   })();
 
   try {
     return await loadingPromise;
   } catch (err) {
+    loadedModelId = "";
     loadingPromise = null;
     throw err;
   }
@@ -56,12 +60,14 @@ async function ensureGenerator(): Promise<TextGenerationPipeline> {
 
 ctx.onmessage = async (event: MessageEvent) => {
   const data = event.data as
-    | { type: "init" }
-    | { type: "generate"; id: number; system: string; user: string; maxTokens?: number };
+    | { type: "init"; modelId?: string }
+    | { type: "generate"; id: number; modelId?: string; system: string; user: string; maxTokens?: number };
+
+  const targetModel = data.modelId || DEFAULT_WASM_MODEL;
 
   if (data.type === "init") {
     try {
-      await ensureGenerator();
+      await ensureGenerator(targetModel);
     } catch (err) {
       ctx.postMessage({
         type: "error",
@@ -73,7 +79,7 @@ ctx.onmessage = async (event: MessageEvent) => {
 
   if (data.type === "generate") {
     try {
-      const pipe = await ensureGenerator();
+      const pipe = await ensureGenerator(targetModel);
       let full = "";
       const streamer = new TextStreamer(pipe.tokenizer, {
         skip_prompt: true,

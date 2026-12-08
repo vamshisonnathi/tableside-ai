@@ -220,6 +220,61 @@ impl Transcript {
         out
     }
 
+    /// Parses an exported markdown or plain-text transcript back into the rolling buffer.
+    pub fn import_markdown(&mut self, raw: &str) -> usize {
+        self.clear();
+        let mut fallback_ms = 0_u64;
+        let mut count = 0_usize;
+
+        for raw_line in raw.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed == "## Questions asked" || trimmed == "## Copilot Q&A" {
+                break;
+            }
+            if trimmed.starts_with("**Earlier in the call:**") {
+                continue;
+            }
+
+            let parsed = parse_markdown_turn(trimmed).or_else(|| {
+                parse_plain_turn(trimmed).map(|(spk, txt)| {
+                    let t_ms = fallback_ms;
+                    fallback_ms = fallback_ms.saturating_add(5_000);
+                    (t_ms, spk, txt)
+                })
+            });
+
+            let (t_ms, speaker_label, text) = match parsed {
+                Some(entry) => entry,
+                None => {
+                    let t_ms = fallback_ms;
+                    fallback_ms = fallback_ms.saturating_add(5_000);
+                    (t_ms, "Notes".to_string(), trimmed.to_string())
+                }
+            };
+
+            if text.is_empty() {
+                continue;
+            }
+            let lane = if speaker_label.to_ascii_lowercase().starts_with("them") {
+                Speaker::Them
+            } else {
+                Speaker::You
+            };
+            self.push(TranscriptEvent {
+                t_ms,
+                speaker: lane,
+                speaker_label: Some(speaker_label),
+                text,
+                is_final: true,
+            });
+            count += 1;
+        }
+        count
+    }
+
     fn interim_mut(&mut self, speaker: Speaker) -> &mut String {
         match speaker {
             Speaker::You => &mut self.interim_you,
@@ -273,6 +328,40 @@ fn stamp(t_ms: u64) -> String {
     format!("{:02}:{:02}", total / 60, total % 60)
 }
 
+fn parse_stamp(raw: &str) -> Option<u64> {
+    let clean = raw.trim().trim_matches(|c| c == '`' || c == '[' || c == ']');
+    let (mins, secs) = clean.split_once(':')?;
+    let m: u64 = mins.parse().ok()?;
+    let s: u64 = secs.parse().ok()?;
+    Some((m * 60 + s) * 1000)
+}
+
+fn parse_markdown_turn(line: &str) -> Option<(u64, String, String)> {
+    let rest = line.strip_prefix("- ")?.trim_start();
+    let (stamp_tok, after_stamp) = rest.split_once("**")?;
+    let t_ms = parse_stamp(stamp_tok)?;
+    let (raw_speaker, text) = after_stamp.split_once("**")?;
+    let speaker = raw_speaker.trim().trim_end_matches(':').trim();
+    if speaker.is_empty() {
+        return None;
+    }
+    Some((t_ms, speaker.to_string(), text.trim().to_string()))
+}
+
+fn parse_plain_turn(line: &str) -> Option<(String, String)> {
+    let (left, right) = line.split_once(':')?;
+    let speaker = left.trim();
+    let text = right.trim();
+    if speaker.is_empty() || speaker.len() > 28 || text.is_empty() {
+        return None;
+    }
+    if speaker.chars().all(|c| c.is_alphanumeric() || " _.-".contains(c)) {
+        Some((speaker.to_string(), text.to_string()))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,6 +390,20 @@ mod tests {
         transcript.push(final_at(95_000, Speaker::Them, "can you start on the fourth"));
         transcript.push(final_at(100_000, Speaker::You, "yes"));
         transcript
+    }
+
+    #[test]
+    fn import_markdown_round_trips_exported_turns() {
+        let mut original = filled();
+        original.rename_speaker("Them", "Interviewer");
+        let md = original.export_markdown();
+
+        let mut reimported = Transcript::default();
+        let count = reimported.import_markdown(&md);
+        assert_eq!(count, 4);
+        assert_eq!(reimported.finals()[0].display_speaker(), "Interviewer");
+        assert_eq!(reimported.finals()[1].t_ms, 30_000);
+        assert_eq!(reimported.finals()[3].text, "yes");
     }
 
     #[test]

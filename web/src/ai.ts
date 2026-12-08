@@ -62,6 +62,17 @@ export const PROVIDERS: ProviderMeta[] = [
   },
 ];
 
+export const LOCAL_WASM_MODELS = [
+  {
+    id: "onnx-community/SmolLM2-360M-Instruct-ONNX",
+    label: "SmolLM2 360M (Fastest CPU WASM, ~230 MB)",
+  },
+  {
+    id: "onnx-community/Qwen2.5-0.5B-Instruct",
+    label: "Qwen 2.5 0.5B (CPU WASM, ~350 MB)",
+  },
+];
+
 export const LOCAL_WEB_MODELS = [
   {
     id: "Llama-3.2-1B-Instruct-q4f16_1-MLC",
@@ -122,7 +133,10 @@ function getWasmWorker(): Worker {
   return wasmWorker;
 }
 
-function runWasmInit(onStatus?: (text: string, percent?: number) => void): Promise<void> {
+function runWasmInit(
+  cpuModelId: string,
+  onStatus?: (text: string, percent?: number) => void,
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const worker = getWasmWorker();
     const handler = (ev: MessageEvent) => {
@@ -141,7 +155,7 @@ function runWasmInit(onStatus?: (text: string, percent?: number) => void): Promi
       }
     };
     worker.addEventListener("message", handler);
-    worker.postMessage({ type: "init" });
+    worker.postMessage({ type: "init", modelId: cpuModelId });
   });
 }
 
@@ -184,6 +198,7 @@ function runWasmGenerate(opts: CompleteOptions): Promise<string> {
       worker.postMessage({
         type: "generate",
         id: jobId,
+        modelId: opts.cpuModel,
         system: opts.system,
         user: opts.user,
         maxTokens: opts.maxTokens,
@@ -207,10 +222,11 @@ function isEngineLoaded(engine: MLCEngineInterface, modelId: string): boolean {
 
 export async function preloadLocalModel(
   requestedModelId: string,
+  cpuModelId: string,
   onStatus?: (text: string, percent?: number) => void,
 ): Promise<"webgpu" | "wasm"> {
   if (!(await detectWebGpu())) {
-    await runWasmInit(onStatus);
+    await runWasmInit(cpuModelId, onStatus);
     return "wasm";
   }
   await ensureLocalEngine(requestedModelId, onStatus);
@@ -265,6 +281,7 @@ async function ensureLocalEngine(
 export interface CompleteOptions {
   provider: ProviderId;
   model?: string;
+  cpuModel?: string;
   apiKey?: string;
   localEndpoint?: string;
   system: string;
