@@ -6,6 +6,12 @@ fn main() {
         // Needed for AXIsProcessTrusted() in diagnostics so the onboarding checklist can verify
         // Accessibility permission before hotkey text fixing runs.
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
+
+        // `whisper-rs-sys` (`ggml-metal-device.m`) uses Objective-C `@available(...)` checks,
+        // which lower to `___isPlatformVersionAtLeast` in Clang's `libclang_rt.osx.a`. Because
+        // `rustc` passes `-nodefaultlibs` to `ld`, that compiler-rt archive must be linked
+        // explicitly for release LTO builds on macOS arm64/x86_64.
+        link_macos_clang_rt();
     }
 
     tauri_build::build();
@@ -38,6 +44,26 @@ fn main() {
                 println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest_path.display());
                 println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
             }
+        }
+    }
+}
+
+fn link_macos_clang_rt() {
+    for (bin, args) in [
+        ("xcrun", &["clang", "--print-runtime-dir"][..]),
+        ("clang", &["--print-runtime-dir"][..]),
+    ] {
+        let Ok(output) = std::process::Command::new(bin).args(args).output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        let dir = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !dir.is_empty() && std::path::Path::new(&dir).join("libclang_rt.osx.a").exists() {
+            println!("cargo:rustc-link-search=native={dir}");
+            println!("cargo:rustc-link-lib=static=clang_rt.osx");
+            return;
         }
     }
 }

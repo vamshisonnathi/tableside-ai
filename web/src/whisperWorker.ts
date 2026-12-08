@@ -27,8 +27,10 @@ async function ensurePipeline(modelId: string): Promise<AsrPipeline> {
 
   loadedModelId = modelId;
   loadingPromise = (async () => {
-    // Run Whisper on WASM q8 in a dedicated worker so 100% of WebGPU VRAM stays free for
+    // Run ASR on WASM in a dedicated worker so 100% of WebGPU VRAM stays free for
     // WebLLM (Qwen 2.5), preventing WebGPU device-lost / ModelNotLoaded errors during calls.
+    // Keep the acoustic encoder at fp32 while quantizing the merged decoder to q8: q8 encoder
+    // quantization noticeably degrades mel-feature fidelity and causes wrong-word transcriptions.
     ctx.postMessage({
       type: "status",
       message: `Loading offline speech model (${modelId})…`,
@@ -36,7 +38,10 @@ async function ensurePipeline(modelId: string): Promise<AsrPipeline> {
 
     const loaded = (await pipeline("automatic-speech-recognition", modelId, {
       device: "wasm",
-      dtype: "q8",
+      dtype: {
+        encoder_model: "fp32",
+        decoder_model_merged: "q8",
+      } as unknown as "q8",
       progress_callback: (info: { status?: string; file?: string; progress?: number }) => {
         if (info.status === "progress" && typeof info.progress === "number") {
           ctx.postMessage({
@@ -79,9 +84,16 @@ ctx.onmessage = async (event: MessageEvent) => {
   if (data.type === "transcribe") {
     try {
       const asr = await ensurePipeline(data.modelId);
-      const output = await asr(data.audio, {
-        return_timestamps: false,
-      });
+      const isMoonshine = data.modelId.toLowerCase().includes("moonshine");
+      const options: Record<string, unknown> = isMoonshine
+        ? { no_repeat_ngram_size: 3 }
+        : {
+            language: "english",
+            task: "transcribe",
+            return_timestamps: false,
+            no_repeat_ngram_size: 3,
+          };
+      const output = await asr(data.audio, options);
       const text = Array.isArray(output) ? output.map((o) => o.text ?? "").join(" ") : (output.text ?? "");
       ctx.postMessage({ type: "result", id: data.id, text: text.trim(), lane: data.lane });
     } catch (err) {

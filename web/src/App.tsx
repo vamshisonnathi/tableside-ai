@@ -1141,16 +1141,19 @@ export function App() {
                 )}
 
                 <label>
-                  Browser Whisper Speech Model
+                  Browser Speech Model (ASR)
                   <select
                     value={settings.whisperModel}
                     onChange={(e) => patchSettings({ whisperModel: e.target.value as WhisperModelId })}
                   >
                     <option value="onnx-community/whisper-base.en">
-                      Whisper base.en (~60 MB, balanced)
+                      Whisper base.en (fp32 encoder, balanced accuracy)
+                    </option>
+                    <option value="onnx-community/moonshine-base-ONNX">
+                      Moonshine Base (fast turn-by-turn English)
                     </option>
                     <option value="onnx-community/whisper-tiny.en">
-                      Whisper tiny.en (~35 MB, fastest)
+                      Whisper tiny.en (smallest / lowest RAM)
                     </option>
                   </select>
                 </label>

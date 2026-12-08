@@ -12,11 +12,11 @@ use tableside_ai_audio::rms_dbfs;
 use super::window::Chunk;
 
 pub const FRAME_MS: u32 = 30;
-pub const PRE_ROLL_MS: u32 = 300;
-pub const MIN_UTTERANCE_MS: u32 = 320;
-pub const MAX_UTTERANCE_MS: u32 = 3_500;
-pub const CONTINUOUS_OVERLAP_MS: u32 = 300;
-pub const PAUSE_DEFAULT_MS: u64 = 350;
+pub const PRE_ROLL_MS: u32 = 360;
+pub const MIN_UTTERANCE_MS: u32 = 450;
+pub const MAX_UTTERANCE_MS: u32 = 7_500;
+pub const CONTINUOUS_OVERLAP_MS: u32 = 600;
+pub const PAUSE_DEFAULT_MS: u64 = 600;
 pub const PAUSE_MIN_MS: u64 = 250;
 pub const PAUSE_MAX_MS: u64 = 1_500;
 

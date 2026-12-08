@@ -1,6 +1,6 @@
 [package]
 name = "tableside-ai"
-version = "0.1.0"
+version = "0.1.1"
 description = "One hotkey. Fix selected text in place. Plus 100% local live meeting copilot."
 authors = ["TableSide AI contributors"]
 edition = "2021"

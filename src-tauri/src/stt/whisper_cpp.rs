@@ -167,6 +167,12 @@ impl Dedup {
         self.previous = text.trim().to_string();
         Some(fresh)
     }
+
+    /// Replaces history without stripping words — used when a chunk starts after a clean
+    /// silence pause (zero overlap), so genuine repeated opening words aren't dropped.
+    pub fn observe(&mut self, text: &str) {
+        self.previous = text.trim().to_string();
+    }
 }
 
 /// Downloads the model on first use and returns where it sits on disk.
@@ -293,25 +299,89 @@ fn silence_whisper_logging() {
 }
 
 #[cfg(feature = "whisper")]
+fn condition_samples_for_whisper(samples: &[f32]) -> Vec<f32> {
+    const EDGE_PAD_SAMPLES: usize = 2_400; // 150ms silence padding so boundary phonemes stay intact
+
+    if samples.is_empty() {
+        return Vec::new();
+    }
+
+    let mut filtered = Vec::with_capacity(samples.len());
+    let mut x_prev = 0.0_f32;
+    let mut y_prev = 0.0_f32;
+    let mut sum_sq = 0.0_f64;
+    let mut max_abs = 0.0_f32;
+
+    // Lightweight high-pass (~20 Hz DC/rumble blocker) keeps sub-bass hum from skewing mel norms.
+    for &x in samples {
+        let y = 0.992 * (y_prev + x - x_prev);
+        x_prev = x;
+        y_prev = y;
+        filtered.push(y);
+        sum_sq += (y as f64) * (y as f64);
+        let a = y.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+
+    let rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+    let gain = if rms > 0.004 && rms < 0.08 && max_abs > 1e-4 {
+        (0.09 / rms).min(0.92 / max_abs).min(10.0).max(1.0)
+    } else {
+        1.0
+    };
+
+    let mut out = vec![0.0_f32; samples.len() + EDGE_PAD_SAMPLES * 2];
+    let fade = 80.min(filtered.len() / 4);
+    for (i, sample) in filtered.into_iter().enumerate() {
+        let mut val = sample * gain;
+        if fade > 0 {
+            if i < fade {
+                val *= i as f32 / fade as f32;
+            } else if i >= samples.len() - fade {
+                val *= (samples.len() - 1 - i) as f32 / fade as f32;
+            }
+        }
+        out[EDGE_PAD_SAMPLES + i] = val.clamp(-0.95, 0.95);
+    }
+    out
+}
+
+#[cfg(feature = "whisper")]
 fn decode_samples_raw(
     state: &mut whisper_rs::WhisperState,
     samples: &[f32],
 ) -> Result<Option<(i64, String)>, String> {
     use whisper_rs::{FullParams, SamplingStrategy};
 
-    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
-    params.set_n_threads(4);
+    #[cfg(target_os = "macos")]
+    let strategy = SamplingStrategy::BeamSearch {
+        beam_size: 2,
+        patience: -1.0,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let strategy = SamplingStrategy::Greedy { best_of: 2 };
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 6) as i32)
+        .unwrap_or(4);
+
+    let mut params = FullParams::new(strategy);
+    params.set_n_threads(threads);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
     params.set_print_timestamps(false);
     params.set_suppress_blank(true);
+    params.set_suppress_nst(true);
     // Windows overlap, so carrying context between them makes the model repeat itself.
     params.set_no_context(true);
     params.set_language(Some("en"));
 
+    let conditioned = condition_samples_for_whisper(samples);
     state
-        .full(params, samples)
+        .full(params, &conditioned)
         .map_err(|error| error.to_string())?;
 
     let mut first_start_ms: Option<i64> = None;
@@ -334,11 +404,11 @@ fn decode_samples_raw(
     Ok(Some((first_start_ms.unwrap_or(0).max(0), parts.join(" "))))
 }
 
-/// One window through the model, with noise markers dropped and the overlap de-duplicated.
+/// One window through the model, with noise markers dropped and optional overlap de-duplication.
 ///
 /// Split out of [`transcribe`] so it can be driven from a recording without an audio device:
 /// the offline test below and the live session call the same inference, not two copies of it.
-#[cfg(feature = "whisper")]
+#[cfg(all(test, feature = "whisper"))]
 pub(crate) fn decode_chunk(
     state: &mut whisper_rs::WhisperState,
     chunk: &super::window::Chunk,
@@ -346,23 +416,41 @@ pub(crate) fn decode_chunk(
     speaker_label: Option<String>,
     dedup: &mut Dedup,
 ) -> Result<Vec<crate::transcript::TranscriptEvent>, String> {
+    decode_chunk_inner(state, chunk, speaker, speaker_label, dedup, true)
+}
+
+#[cfg(feature = "whisper")]
+fn decode_chunk_inner(
+    state: &mut whisper_rs::WhisperState,
+    chunk: &super::window::Chunk,
+    speaker: crate::transcript::Speaker,
+    speaker_label: Option<String>,
+    dedup: &mut Dedup,
+    check_overlap: bool,
+) -> Result<Vec<crate::transcript::TranscriptEvent>, String> {
     use crate::transcript::TranscriptEvent;
 
     let Some((first_start_ms, combined)) = decode_samples_raw(state, &chunk.samples)? else {
         return Ok(Vec::new());
     };
 
-    // Deduplicate once per window rather than per segment so multi-segment utterances in a
-    // single window never strip words from each other.
-    let Some(fresh) = dedup.accept(&combined) else {
-        return Ok(Vec::new());
+    let emitted = if check_overlap {
+        // Deduplicate once per overlapping window rather than per segment so multi-segment
+        // utterances in a single window never strip words from each other.
+        let Some(fresh) = dedup.accept(&combined) else {
+            return Ok(Vec::new());
+        };
+        fresh
+    } else {
+        dedup.observe(&combined);
+        combined
     };
 
     Ok(vec![TranscriptEvent {
         t_ms: chunk.t_ms + first_start_ms as u64,
         speaker,
         speaker_label,
-        text: fresh,
+        text: emitted,
         is_final: true,
     }])
 }
@@ -447,6 +535,7 @@ fn transcribe(
         chunker: Chunker,
         dedup: Dedup,
         tracker: super::diarize::SpeakerTracker,
+        last_chunk_end_ms: u64,
         last_preview_samples: usize,
         last_preview_at: std::time::Instant,
     }
@@ -470,6 +559,7 @@ fn transcribe(
             chunker: make_chunker(),
             dedup: Dedup::default(),
             tracker: super::diarize::SpeakerTracker::new(Speaker::You),
+            last_chunk_end_ms: 0,
             last_preview_samples: 0,
             last_preview_at: now,
         },
@@ -478,6 +568,7 @@ fn transcribe(
             chunker: make_chunker(),
             dedup: Dedup::default(),
             tracker: super::diarize::SpeakerTracker::new(Speaker::Them),
+            last_chunk_end_ms: 0,
             last_preview_samples: 0,
             last_preview_at: now,
         },
@@ -497,15 +588,19 @@ fn transcribe(
                     continue;
                 }
 
+                let has_overlap = chunk.t_ms < lane.last_chunk_end_ms;
+                let chunk_end_ms = chunk.t_ms + (chunk.samples.len() as u64 * 1000 / TARGET_RATE as u64);
                 let detected_label = lane.tracker.identify(&chunk.samples);
-                match decode_chunk(
+                match decode_chunk_inner(
                     &mut state,
                     &chunk,
                     lane.speaker,
                     Some(detected_label),
                     &mut lane.dedup,
+                    has_overlap,
                 ) {
                     Ok(events) => {
+                        lane.last_chunk_end_ms = lane.last_chunk_end_ms.max(chunk_end_ms);
                         for event in events {
                             sink.emit(event);
                             emitted_final = true;
@@ -526,20 +621,26 @@ fn transcribe(
 
             if let Some(active) = lane.chunker.peek_active() {
                 let new_samples = active.samples.len().saturating_sub(lane.last_preview_samples);
-                // Decode an interim caption once >=0.9s buffered and every ~0.8s while speaking.
+                // Decode partial captions on macOS (Metal GPU is sub-150ms). On CPU-only targets
+                // (Windows/Linux), running partial Whisper inference mid-utterance steals the
+                // worker thread and overflows the capture ring; emit a lightweight indicator.
                 if (lane.last_preview_samples == 0 || new_samples >= (TARGET_RATE as usize * 3 / 4))
                     && lane.last_preview_at.elapsed() >= std::time::Duration::from_millis(800)
                 {
-                    if let Some(preview) = decode_preview(&mut state, &active, &lane.dedup) {
-                        let preview_label = lane.tracker.peek_label(&active.samples);
-                        sink.emit(crate::transcript::TranscriptEvent {
-                            t_ms: active.t_ms,
-                            speaker: lane.speaker,
-                            speaker_label: Some(preview_label),
-                            text: preview,
-                            is_final: false,
-                        });
-                    }
+                    let preview_label = lane.tracker.peek_label(&active.samples);
+                    #[cfg(target_os = "macos")]
+                    let preview_text = decode_preview(&mut state, &active, &lane.dedup)
+                        .unwrap_or_else(|| "speaking\u{2026}".to_string());
+                    #[cfg(not(target_os = "macos"))]
+                    let preview_text = "speaking\u{2026}".to_string();
+
+                    sink.emit(crate::transcript::TranscriptEvent {
+                        t_ms: active.t_ms,
+                        speaker: lane.speaker,
+                        speaker_label: Some(preview_label),
+                        text: preview_text,
+                        is_final: false,
+                    });
                     lane.last_preview_samples = active.samples.len();
                     lane.last_preview_at = std::time::Instant::now();
                 }
@@ -565,13 +666,15 @@ fn transcribe(
         if lane.chunker.needs_rms_gate() && !is_speech(rms_dbfs(&chunk.samples)) {
             continue;
         }
+        let has_overlap = chunk.t_ms < lane.last_chunk_end_ms;
         let detected_label = lane.tracker.identify(&chunk.samples);
-        if let Ok(events) = decode_chunk(
+        if let Ok(events) = decode_chunk_inner(
             &mut state,
             &chunk,
             lane.speaker,
             Some(detected_label),
             &mut lane.dedup,
+            has_overlap,
         ) {
             for event in events {
                 sink.emit(event);
@@ -858,6 +961,30 @@ mod tests {
         let error = WhisperCpp.preflight(&config("base.en")).unwrap_err();
         assert!(error.contains("--features whisper"), "{error}");
         assert!(error.contains("Deepgram"), "{error}");
+    }
+
+    #[test]
+    fn dedup_observe_records_history_without_stripping_next_pause_turn() {
+        let mut dedup = Dedup::default();
+        dedup.observe("We use Java here.");
+        assert_eq!(
+            dedup.accept("Java here is great."),
+            Some("is great.".to_string())
+        );
+    }
+
+    #[cfg(feature = "whisper")]
+    #[test]
+    fn conditioning_pads_silence_and_boosts_quiet_speech_without_clipping() {
+        let quiet: Vec<f32> = (0..16_000)
+            .map(|i| 0.012 * ((2.0 * std::f32::consts::PI * 300.0 * i as f32 / 16_000.0).sin()))
+            .collect();
+        let out = super::condition_samples_for_whisper(&quiet);
+        assert_eq!(out.len(), 16_000 + 4_800);
+        assert!(out[..2_400].iter().all(|&s| s == 0.0));
+        assert!(out[out.len() - 2_400..].iter().all(|&s| s == 0.0));
+        let peak = out.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+        assert!(peak > 0.05 && peak <= 0.95, "unexpected conditioned peak {peak}");
     }
 }
 

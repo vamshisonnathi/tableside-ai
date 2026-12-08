@@ -26,14 +26,28 @@ fn downsample(input: &[f32], input_rate: u32) -> Vec<f32> {
     let out_len = (input.len() as f64 / ratio).floor() as usize;
     let mut out = Vec::with_capacity(out_len);
 
+    // Tent-windowed weighted averaging centered at each output sample avoids the uneven
+    // 2-vs-3 sample span jitter of raw floor/ceil box filtering on 44.1 kHz hardware devices.
+    let half_width = ratio;
     for i in 0..out_len {
-        let start = (i as f64 * ratio).floor() as usize;
-        let end = (((i + 1) as f64 * ratio).ceil() as usize).min(input.len());
-        let span = &input[start..end.max(start + 1).min(input.len())];
-        if span.is_empty() {
-            break;
+        let center = (i as f64 + 0.5) * ratio;
+        let start = (center - half_width).floor().max(0.0) as usize;
+        let end = ((center + half_width).ceil() as usize).min(input.len());
+        let mut acc = 0.0_f64;
+        let mut w_sum = 0.0_f64;
+        for (idx, &sample) in input[start..end].iter().enumerate() {
+            let pos = (start + idx) as f64 + 0.5;
+            let w = 1.0 - (pos - center).abs() / half_width;
+            if w > 0.0 {
+                acc += sample as f64 * w;
+                w_sum += w;
+            }
         }
-        out.push(span.iter().sum::<f32>() / span.len() as f32);
+        out.push(if w_sum > 0.0 {
+            (acc / w_sum) as f32
+        } else {
+            0.0
+        });
     }
     out
 }
